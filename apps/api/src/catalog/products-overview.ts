@@ -16,6 +16,7 @@ export const productsOverviewSchema = z.object({
   categoryId: z.string().uuid().optional(),
   storeId: z.string().uuid().optional(),
   status: z.enum(['ACTIVE', 'INACTIVE']).optional(),
+  productId: z.string().uuid().optional(),
 });
 type OverviewQuery = z.infer<typeof productsOverviewSchema>;
 const sql = Prisma.sql;
@@ -34,6 +35,7 @@ export class ProductsOverviewService {
     const like = query.search ? `%${query.search}%` : null;
     const where = sql`WHERE p."deletedAt" IS NULL
       ${query.status ? sql`AND p.status::text = ${query.status}` : Prisma.empty}
+      ${query.productId ? sql`AND p.id = ${query.productId}::uuid` : Prisma.empty}
       ${query.brandId ? sql`AND p."brandId" = ${query.brandId}::uuid` : Prisma.empty}
       ${query.categoryId ? sql`AND p."categoryId" = ${query.categoryId}::uuid` : Prisma.empty}
       ${like ? sql`AND (p.name ILIKE ${like} OR p.sku ILIKE ${like} OR EXISTS (SELECT 1 FROM "ProductBarcode" b WHERE b."productId" = p.id AND b.value ILIKE ${like}))` : Prisma.empty}`;

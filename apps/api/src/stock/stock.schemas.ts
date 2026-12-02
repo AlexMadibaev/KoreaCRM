@@ -22,6 +22,15 @@ export const adjustmentSchema = z.object({
   delta: z.number().int().min(-2_147_483_647).max(2_147_483_647).refine((value) => value !== 0, 'Quantity change cannot be zero'),
   comment: z.string().trim().min(3).max(1000),
 });
+// The counted quantity on the shelf replaces what the system holds, e.g. 0 when the item is not in the store.
+// expectedQuantity is what the person saw, so a sale made meanwhile is not silently overwritten.
+export const stockCountSchema = z.object({
+  operationId: z.string().uuid(),
+  productId: z.string().uuid(),
+  quantity: z.number().int().min(0).max(2_147_483_647),
+  expectedQuantity: z.number().int().min(-2_147_483_648).max(2_147_483_647),
+  comment: z.string().trim().min(3).max(1000),
+});
 export const writeOffSchema = z.object({
   operationId: z.string().uuid(),
   productId: z.string().uuid(),

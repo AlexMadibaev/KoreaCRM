@@ -4,7 +4,7 @@ import type { Request } from 'express';
 import { AccessGuard, RequirePermission, StoreScopeGuard } from '../auth/guards';
 import { hasPermission, type AccessContext } from '../auth/policy';
 import { StockService } from './stock.service';
-import { adjustmentSchema, movementListSchema, parseStockInput, stockListSchema, writeOffDocumentSchema, writeOffSchema } from './stock.schemas';
+import { adjustmentSchema, movementListSchema, parseStockInput, stockCountSchema, stockListSchema, writeOffDocumentSchema, writeOffSchema } from './stock.schemas';
 
 type AuthorizedRequest = Request & { access: AccessContext };
 
@@ -45,6 +45,12 @@ export class StockController {
   @RequirePermission('inventory.adjust')
   adjust(@Param('storeId', ParseUUIDPipe) storeId: string, @Body() body: unknown, @Req() request: AuthorizedRequest) {
     return this.stock.adjust(storeId, parseStockInput(adjustmentSchema, body), request.access.userId);
+  }
+
+  @Post('counts')
+  @RequirePermission('inventory.adjust')
+  count(@Param('storeId', ParseUUIDPipe) storeId: string, @Body() body: unknown, @Req() request: AuthorizedRequest) {
+    return this.stock.setCount(storeId, parseStockInput(stockCountSchema, body), request.access.userId);
   }
 
   @Post('receive-documents')

@@ -6,6 +6,7 @@ import { useParams, useRouter } from 'next/navigation';
 import { ProductDetailEditor } from '../../../components/product-detail-editor';
 import { ProductImages } from '../../../components/product-images';
 import { ProductPriceEditor } from '../../../components/product-price-editor';
+import { ProductStockEditor } from '../../../components/product-stock-editor';
 import { api, type Product } from '../../../lib/api';
 
 const attributes = [
@@ -22,6 +23,8 @@ export default function ProductDetailPage() {
   const [loading, setLoading] = useState(true);
   const [deleting, setDeleting] = useState(false);
   const [error, setError] = useState('');
+  const [canAdjustStock, setCanAdjustStock] = useState(false);
+  useEffect(() => { api<{ permissions: string[] }>('/auth/me').then(me => setCanAdjustStock(me.permissions.includes('inventory.adjust'))).catch(() => setCanAdjustStock(false)); }, []);
 
   useEffect(() => {
     api<Product>(`/products/${id}`).then(setProduct).catch((caught) => setError(caught instanceof Error ? caught.message : 'Не удалось загрузить товар')).finally(() => setLoading(false));
@@ -64,6 +67,7 @@ export default function ProductDetailPage() {
             {product.description && <div className="crm-product-description"><span>Описание</span><p>{product.description}</p></div>}
           </section>
           <ProductPriceEditor productId={product.id} />
+          <ProductStockEditor productId={product.id} canAdjust={canAdjustStock} />
         </div>
       </div>
       <section className="crm-panel crm-product-attributes"><div className="crm-product-section-head"><span className="crm-eyebrow">ХАРАКТЕРИСТИКИ</span><h2>Дополнительные данные</h2></div>

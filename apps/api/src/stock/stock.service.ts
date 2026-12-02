@@ -4,13 +4,14 @@ import { Prisma, StockMovementType } from '@prisma/client';
 import type { z } from 'zod';
 import { DatabaseService } from '../database.service';
 import type { AccessContext } from '../auth/policy';
-import { adjustmentSchema, movementListSchema, stockListSchema, writeOffDocumentSchema, writeOffSchema } from './stock.schemas';
+import { adjustmentSchema, movementListSchema, stockCountSchema, stockListSchema, writeOffDocumentSchema, writeOffSchema } from './stock.schemas';
 
 type StockList = z.infer<typeof stockListSchema>;
 type MovementList = z.infer<typeof movementListSchema>;
 type Adjustment = z.infer<typeof adjustmentSchema>;
 type WriteOff = z.infer<typeof writeOffSchema>;
 type WriteOffDocument = z.infer<typeof writeOffDocumentSchema>;
+type StockCount = z.infer<typeof stockCountSchema>;
 
 const inbound = new Set<StockMovementType>(['PURCHASE', 'RETURN', 'TRANSFER_IN']);
 const outbound = new Set<StockMovementType>(['SALE', 'TRANSFER_OUT', 'WRITE_OFF', 'SUPPLIER_RETURN']);
@@ -95,6 +96,34 @@ export class StockService {
 
   async adjust(storeId: string, input: Adjustment, actorId: string) {
     return this.applyMovement({ storeId, productId: input.productId, type: input.type, delta: input.delta, sourceType: 'MANUAL_ADJUSTMENT', sourceId: randomUUID(), actorId, comment: input.comment });
+  }
+
+  /** Sets the counted quantity of one product in one store; a replay with the same operation id changes nothing. */
+  async setCount(storeId: string, input: StockCount, actorId: string) {
+    await this.requireStore(storeId);
+    const product = await this.db.product.findFirst({ where: { id: input.productId, deletedAt: null }, select: { id: true } });
+    if (!product) throw new NotFoundException('Product not found');
+    for (let attempt = 0; attempt < 3; attempt++) {
+      try {
+        return await this.db.$transaction(async tx => {
+          const replay = await tx.stockMovement.findFirst({ where: { sourceType: 'MANUAL_ADJUSTMENT', sourceId: input.operationId } });
+          if (replay) {
+            if (replay.storeId !== storeId || replay.productId !== input.productId || replay.newQuantity !== input.quantity) throw new ConflictException('Movement source already used with different details');
+            return { quantity: replay.newQuantity, changed: true };
+          }
+          const stock = await tx.stock.findUnique({ where: { storeId_productId: { storeId, productId: input.productId } } });
+          const current = stock?.quantity ?? 0;
+          if (current !== input.expectedQuantity) throw new ConflictException(`Остаток уже изменился: сейчас ${current} шт. Обновите страницу и проверьте ещё раз.`);
+          if (input.quantity === current) return { quantity: current, changed: false };
+          const movement = await this.applyMovementInTransaction(tx, { storeId, productId: input.productId, type: 'INVENTORY', delta: input.quantity - current, sourceType: 'MANUAL_ADJUSTMENT', sourceId: input.operationId, actorId, comment: input.comment });
+          return { quantity: movement.newQuantity, changed: true };
+        }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable });
+      } catch (error) {
+        if (error instanceof Prisma.PrismaClientKnownRequestError && (error.code === 'P2034' || error.code === 'P2002') && attempt < 2) continue;
+        throw error;
+      }
+    }
+    throw new ConflictException('Could not update stock');
   }
 
   async writeOff(storeId: string, input: WriteOff, actorId: string) {
