@@ -1,5 +1,6 @@
 'use client';
 
+import { CabinetLoading } from './cabinet-loading';
 import { useEffect, useRef, useState, type ComponentType } from 'react';
 import Link from 'next/link';
 import Image from 'next/image';
@@ -91,7 +92,7 @@ export function CatalogShell({ children }: { children: React.ReactNode }) {
       window.removeEventListener('keydown', onKeyDown);
     };
   }, [menuOpen]);
-  if (!ready) return <div className="crm-loading">Проверка доступа…</div>;
+  if (!ready) return <CabinetLoading label="Проверяем доступ…" />;
   const permissions = me?.permissions ?? [];
   const role = me?.role ?? '';
   const visibleGroups = cabinetGroups.map(group => ({ ...group, links: visibleCabinetLinks(group.links, permissions, role) })).filter(group => group.links.length);

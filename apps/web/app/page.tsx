@@ -2,6 +2,7 @@
 
 import { useEffect } from 'react';
 import { useRouter } from 'next/navigation';
+import { CabinetLoading } from '../components/cabinet-loading';
 import { api } from '../lib/api';
 import { firstCabinetPath } from '../lib/access';
 import { accessToken, ensureAccessToken } from '../lib/session';
@@ -14,5 +15,5 @@ export default function Home() {
       .then(me => router.replace(me ? firstCabinetPath(me.permissions) : '/login'))
       .catch(() => router.replace(accessToken() ? '/offline' : '/login'));
   }, [router]);
-  return <main className="crm-loading">Открываем кабинет…</main>;
+  return <CabinetLoading label="Открываем кабинет…" />;
 }
