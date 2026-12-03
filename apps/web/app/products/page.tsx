@@ -19,6 +19,7 @@ import {
   type Brand,
   type Category,
   type Page,
+  productImageUrl,
 } from '../../lib/api';
 
 type Store = { id: string; name: string };
@@ -32,6 +33,7 @@ type Row = {
   brand: string | null;
   category: string | null;
   barcode: string | null;
+  imageKey?: string | null;
   createdAt: string;
   supplier: string | null;
   priceMinor: string | null;
@@ -495,6 +497,7 @@ export default function ProductsPage() {
                       className="crm-catalog-item"
                       href={`/products/${row.id}`}
                     >
+                      {row.imageKey ? <img className="crm-m-thumb" src={productImageUrl(row.imageKey)} alt="" loading="lazy" /> : <span className="crm-m-thumb crm-m-thumb--empty" aria-hidden>{row.name.slice(0, 1).toUpperCase()}</span>}
                       <strong>{row.name}</strong>
                       <span>
                         {[row.sku && `Арт. ${row.sku}`, row.category, row.brand]

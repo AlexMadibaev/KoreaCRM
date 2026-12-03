@@ -5,7 +5,7 @@ import { CheckCircle2 } from 'lucide-react';
 import { CatalogShell } from '../../components/catalog-shell';
 import { CabinetDrawer } from '../../components/cabinet-drawer';
 import { DocumentCard, dayFormat, timeFormat, type Kind } from '../../components/document-card';
-import { FilterChip, dushanbeDay } from '../../components/filter-chip';
+import { FilterChip, FilterChips, dushanbeDay } from '../../components/filter-chip';
 import { amount } from '../../components/shift-card';
 import { api, queryString } from '../../lib/api';
 
@@ -54,12 +54,12 @@ function MoneyJournal() {
 
   return <div className="crm-shifts">
     <div className="crm-shifts-toolbar">
-      <div className="crm-chips" role="group" aria-label="Фильтры операций">
+      <FilterChips label="Фильтры операций">
         <FilterChip label="поиск" wide onClear={search ? () => setSearch('') : undefined}><input type="search" aria-label="Поиск по номеру или комментарию" placeholder="поиск по номеру или комментарию" value={search} onChange={event => setSearch(event.target.value)} /></FilterChip>
         <FilterChip label="дата"><input type="date" aria-label="Дата с" value={from} max={to} onChange={event => change(() => setFrom(event.target.value))} /><span aria-hidden>—</span><input type="date" aria-label="Дата по" value={to} min={from} onChange={event => change(() => setTo(event.target.value))} /></FilterChip>
         <FilterChip label="магазин" onClear={storeId ? () => change(() => setStoreId('')) : undefined}><select aria-label="Магазин" value={storeId} onChange={event => change(() => setStoreId(event.target.value))}><option value="">все</option>{stores.map(store => <option key={store.id} value={store.id}>{store.name}</option>)}</select></FilterChip>
         <FilterChip label="тип" onClear={direction ? () => change(() => setDirection('')) : undefined}><select aria-label="Тип операции" value={direction} onChange={event => change(() => setDirection(event.target.value))}><option value="">выберите</option><option value="IN">приход</option><option value="OUT">расход</option></select></FilterChip>
-      </div>
+      </FilterChips>
     </div>
     {journal && <div className="crm-money-totals" aria-live="polite"><span>Приход <strong>{amount(journal.totals.inMinor)} смн.</strong></span><span>Расход <strong>{amount(journal.totals.outMinor)} смн.</strong></span><span>Итого <strong>{amount(balance)} смн.</strong></span></div>}
     {from > to && <p role="alert" className="crm-alert">Дата начала должна быть не позже даты окончания.</p>}

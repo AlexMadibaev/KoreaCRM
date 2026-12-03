@@ -25,3 +25,9 @@ test('design-system text colors remain readable on their surfaces', () => {
     assert.ok(contrast(color(foreground), color(background)) >= 4.5, `${foreground} on ${background} needs at least 4.5:1 contrast`);
   }
 });
+
+test('mobile tokens keep text and controls readable', () => {
+  for (const [foreground, background, minimum] of [['on-brand', 'brand', 4.5], ['on-hero', 'hero', 4.5], ['on-hero-muted', 'hero', 4.5], ['border-strong', 'surface', 3], ['border-strong', 'surface-sunken', 3]]) {
+    assert.ok(contrast(color(foreground), color(background)) >= minimum, `${foreground} on ${background} needs at least ${minimum}:1 contrast`);
+  }
+});

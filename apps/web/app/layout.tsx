@@ -9,6 +9,8 @@ import './cabinet-consistency.css';
 import './mobile-workspace.css';
 import './dashboard-customers.css';
 import { PwaRegister } from '../components/pwa-register';
+import { mobileUiBootScript } from '../lib/mobile-ui';
+import './mobile-ui.css';
 
 export const metadata: Metadata = {
   title: 'Korea CRM',
@@ -31,5 +33,6 @@ export const viewport: Viewport = {
 };
 
 export default function RootLayout({ children }: Readonly<{ children: React.ReactNode }>) {
-  return <html lang="ru"><body>{children}<PwaRegister /></body></html>;
+  // Атрибут data-mobile-ui ставится скриптом до гидратации, поэтому React не должен с ним спорить.
+  return <html lang="ru" suppressHydrationWarning><head><script dangerouslySetInnerHTML={{ __html: mobileUiBootScript }} /></head><body>{children}<PwaRegister /></body></html>;
 }

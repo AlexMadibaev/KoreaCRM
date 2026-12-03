@@ -30,5 +30,33 @@
   --ks-radius-lg: 17px;
   --ks-radius-shell: 23px;
   --ks-shadow-shell: 0 30px 75px #61363835;
+
+  /* Мобильная дизайн-система (Korea CRM Mobile). Только новые значения, прежние не меняются. */
+  --ks-color-on-brand: #424242;
+  --ks-color-hero: #1d1d20;
+  --ks-color-on-hero: #ffffff;
+  --ks-color-on-hero-muted: #b8b4b6;
+  --ks-color-surface-sunken: #f4f4f6;
+  --ks-color-border-strong: #8e8a8c;
+  --ks-color-success-soft: #e6f4ee;
+  --ks-color-warning-soft: #fbf1dc;
+  --ks-color-danger-soft: #fbeae8;
+  --ks-color-overlay: rgba(20, 20, 22, 0.5);
+  --ks-space-7: 48px;
+  --ks-radius-pill: 999px;
+  --ks-size-tap: 44px;
+  --ks-size-control: 52px;
+  --ks-size-nav: 64px;
+  --ks-shadow-nav: 0 -1px 0 #ededf0, 0 -8px 24px rgba(29, 29, 32, 0.06);
+  --ks-shadow-sheet: 0 -12px 40px rgba(29, 29, 32, 0.18);
+  --ks-shadow-fab: 0 8px 20px rgba(164, 79, 89, 0.28);
+  --ks-motion-fast: 120ms;
+  --ks-motion-base: 200ms;
+  --ks-motion-sheet: 280ms;
+  --ks-ease-out: cubic-bezier(.2, .8, .2, 1);
   --ks-focus-ring: 0 0 0 3px #f2979c33;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root { --ks-motion-fast: 0ms; --ks-motion-base: 0ms; --ks-motion-sheet: 0ms; }
 }

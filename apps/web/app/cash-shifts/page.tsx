@@ -4,7 +4,7 @@ import { FormEvent, useCallback, useEffect, useMemo, useRef, useState } from 're
 import { Lock, LockOpen, Plus, Settings2 } from 'lucide-react';
 import { MoneyInput } from '@koreacrm/ui';
 import { CatalogShell } from '../../components/catalog-shell';
-import { FilterChip, dushanbeDay as day } from '../../components/filter-chip';
+import { FilterChip, FilterChips, dushanbeDay as day } from '../../components/filter-chip';
 import { CabinetDrawer } from '../../components/cabinet-drawer';
 import { ShiftCard, amount, shiftMoment, type ShiftRow } from '../../components/shift-card';
 import { api, queryString, withDiscrepancyComment } from '../../lib/api';
@@ -93,7 +93,7 @@ function CashShifts() {
 
   return <div className="crm-shifts">
     <div className="crm-shifts-toolbar">
-      <div className="crm-chips" role="group" aria-label="Фильтры смен">
+      <FilterChips label="Фильтры смен">
         <FilterChip label="дата открытия">
           <label className="crm-chip-dates"><span className="sr-only">С</span><input type="date" value={from} max={to} onChange={event => change(() => setFrom(event.target.value))} /></label>
           <span aria-hidden>—</span>
@@ -112,7 +112,7 @@ function CashShifts() {
         <FilterChip label="статус" onClear={status ? () => change(() => setStatus('')) : undefined}>
           <select aria-label="Статус" value={status} onChange={event => change(() => setStatus(event.target.value))}><option value="">все</option><option value="OPEN">открытые</option><option value="CLOSED">закрытые</option></select>
         </FilterChip>
-      </div>
+      </FilterChips>
       <div className="crm-shifts-tools">
         {can('finance.cash') && <button type="button" className="ks-button ks-button--primary crm-primary-button" onClick={() => setOpening(true)}><Plus size={14} aria-hidden /> Открыть смену</button>}
         <div className="crm-columns-menu">

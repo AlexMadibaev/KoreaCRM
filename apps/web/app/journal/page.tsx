@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { CatalogShell } from '../../components/catalog-shell';
 import { DocumentCard, StatusIcon, dayFormat, documentName, kindTitle, outgoing, timeFormat, type DocumentJournal as Journal, type DocumentRow as Row } from '../../components/document-card';
-import { FilterChip, dushanbeDay } from '../../components/filter-chip';
+import { FilterChip, FilterChips, dushanbeDay } from '../../components/filter-chip';
 import { amount } from '../../components/shift-card';
 import { api, queryString } from '../../lib/api';
 
@@ -50,7 +50,7 @@ function DocumentJournal() {
 
   return <div className="crm-shifts">
     <div className="crm-shifts-toolbar">
-      <div className="crm-chips" role="group" aria-label="Фильтры документов">
+      <FilterChips label="Фильтры документов">
         <FilterChip label="поиск" wide onClear={search ? () => setSearch('') : undefined}><input type="search" aria-label="Поиск по номеру или комментарию" placeholder="поиск по номеру или комментарию" value={search} onChange={event => setSearch(event.target.value)} /></FilterChip>
         <FilterChip label="дата">
           <input type="date" aria-label="Дата с" value={from} max={to} onChange={event => change(() => setFrom(event.target.value))} /><span aria-hidden>—</span>
@@ -59,7 +59,7 @@ function DocumentJournal() {
         <FilterChip label="магазин" onClear={storeId ? () => change(() => setStoreId('')) : undefined}><select aria-label="Магазин" value={storeId} onChange={event => change(() => setStoreId(event.target.value))}><option value="">все</option>{stores.map(store => <option key={store.id} value={store.id}>{store.name}</option>)}</select></FilterChip>
         <FilterChip label="оплата" onClear={paid ? () => change(() => setPaid('')) : undefined}><select aria-label="Оплата" value={paid} onChange={event => change(() => setPaid(event.target.value))}><option value="">выберите</option><option value="PAID">оплачен</option><option value="UNPAID">не оплачен</option></select></FilterChip>
         <FilterChip label="тип" onClear={kind ? () => change(() => setKind('')) : undefined}><select aria-label="Тип документа" value={kind} onChange={event => change(() => setKind(event.target.value))}><option value="">все</option>{(journal?.kinds ?? []).map(item => <option key={item} value={item}>{kindTitle[item]}</option>)}</select></FilterChip>
-      </div>
+      </FilterChips>
     </div>
     {from > to && <p role="alert" className="crm-alert">Дата начала должна быть не позже даты окончания.</p>}
     {error && <p role="alert" className="crm-alert">{error}</p>}

@@ -43,6 +43,7 @@ export class ProductsOverviewService {
     const rows = await this.db.$queryRaw<Record<string, unknown>[]>`
       SELECT p.id, p.name, p.sku, p.unit, p.country, p.status::text AS status, p."createdAt", br.name AS brand, c.name AS category,
              (SELECT b.value FROM "ProductBarcode" b WHERE b."productId" = p.id ORDER BY b.value LIMIT 1) AS barcode,
+             (SELECT i."storageKey" FROM "ProductImage" i WHERE i."productId" = p.id ORDER BY i."sortOrder", i.id LIMIT 1) AS "imageKey",
              sps."priceMinor" AS "priceMinor", sps."minStock" AS "minStock", sps."costBasisMinor" AS "costBasisMinor",
              (SELECT b."purchasePriceMinor" FROM "ProductBatch" b WHERE b."productId" = p.id ${priceStore ? sql`AND b."storeId" = ${priceStore}::uuid` : Prisma.empty} ORDER BY b."receivedAt" DESC LIMIT 1) AS "purchasePriceMinor",
              (SELECT sup.name FROM "PurchaseItem" pi JOIN "Purchase" pu ON pu.id = pi."purchaseId" JOIN "Supplier" sup ON sup.id = pu."supplierId" WHERE pi."productId" = p.id ORDER BY pu."createdAt" DESC LIMIT 1) AS supplier,
@@ -61,7 +62,7 @@ export class ProductsOverviewService {
         const cost = costRaw === null || costRaw === undefined ? null : BigInt(String(costRaw).split('.')[0]!);
         const percent = (numerator: bigint, denominator: bigint) => denominator === 0n ? null : (Math.round(Number(numerator) * 10000 / Number(denominator)) / 100).toFixed(2);
         return {
-          id: row.id, name: row.name, sku: row.sku, unit: row.unit, country: row.country, status: row.status, brand: row.brand, category: row.category, barcode: row.barcode,
+          id: row.id, name: row.name, sku: row.sku, unit: row.unit, country: row.country, status: row.status, brand: row.brand, category: row.category, barcode: row.barcode, imageKey: typeof row.imageKey === 'string' ? row.imageKey : null,
           createdAt: row.createdAt instanceof Date ? row.createdAt.toISOString() : row.createdAt, supplier: row.supplier,
           priceMinor: price === null ? null : price.toString(), minStock: row.minStock ?? null,
           costMinor: finance && cost !== null ? cost.toString() : null,
