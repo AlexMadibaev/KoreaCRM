@@ -73,3 +73,45 @@ dialog.crm-m-sheet--full { height: calc(100dvh - env(safe-area-inset-top) - 16px
   .crm-m-tabbar__create { display: inline-flex; align-items: center; justify-content: center; justify-self: center; width: 52px; height: 52px; padding: 0; border: 0; border-radius: var(--ks-radius-pill); background: var(--ks-color-brand); color: var(--ks-color-on-brand); box-shadow: var(--ks-shadow-fab); cursor: pointer; transition: transform var(--ks-motion-fast) var(--ks-ease-out); -webkit-tap-highlight-color: transparent; }
   .crm-m-tabbar__create:active, .crm-m-tabbar__item:active { transform: scale(.96); }
 }
+
+/* ---------- Экран «Обзор» в новом виде (components/dashboard-mobile.tsx) ---------- */
+.crm-mdash { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--ks-space-4); }
+.crm-m-hero { display: grid; gap: var(--ks-space-3); padding: var(--ks-space-4) var(--ks-space-4) var(--ks-space-5); border-radius: var(--ks-radius-shell); background: var(--ks-color-hero); color: var(--ks-color-on-hero); }
+.crm-m-hero p { margin: 0; }
+.crm-m-hero__label { font-size: 14px; line-height: 20px; font-weight: 600; color: var(--ks-color-on-hero-muted); overflow-wrap: anywhere; }
+.crm-m-hero__value { margin-top: 2px !important; font-size: 34px; line-height: 40px; font-weight: 800; letter-spacing: -.02em; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.crm-m-hero__value small { font-size: 17px; line-height: 24px; font-weight: 700; letter-spacing: 0; color: var(--ks-color-on-hero-muted); }
+.crm-m-hero__meta { display: flex; flex-wrap: wrap; gap: var(--ks-space-1) var(--ks-space-4); font-size: 14px; line-height: 20px; color: var(--ks-color-on-hero-muted); }
+.crm-m-hero__meta strong { color: var(--ks-color-on-hero); font-weight: 700; }
+
+.crm-m-chips { display: flex; gap: var(--ks-space-2); overflow-x: auto; padding: 2px; scrollbar-width: none; }
+.crm-m-chip { flex: 0 0 auto; min-height: 40px; padding: 0 16px; border: 1px solid var(--ks-color-border-strong); border-radius: var(--ks-radius-pill); background: var(--ks-color-surface); color: var(--ks-color-ink); font-family: inherit; font-size: 14px; line-height: 20px; font-weight: 600; cursor: pointer; }
+.crm-m-chip[aria-pressed='true'] { border-color: var(--ks-color-brand-strong); background: var(--ks-color-brand-soft); color: var(--ks-color-brand-strong); font-weight: 700; }
+.crm-m-chip:focus-visible { outline: 2px solid var(--ks-color-brand-strong); outline-offset: 2px; }
+
+.crm-m-filters { display: grid; gap: var(--ks-space-2); }
+.crm-m-field { display: grid; gap: 6px; font-size: 13px; line-height: 16px; font-weight: 700; color: var(--ks-color-ink); }
+.crm-main .crm-m-field select { box-sizing: border-box; width: 100%; min-height: var(--ks-size-control); padding: 0 var(--ks-space-4); border: 1px solid var(--ks-color-border-strong); border-radius: var(--ks-radius-md); background: var(--ks-color-surface-sunken); color: var(--ks-color-ink); font-family: inherit; font-size: 16px; font-weight: 500; }
+.crm-m-check { display: flex; align-items: center; gap: var(--ks-space-2); min-height: var(--ks-size-tap); font-size: 14px; line-height: 20px; color: var(--ks-color-text-muted); }
+.crm-m-check input { width: 20px; height: 20px; margin: 0; accent-color: var(--ks-color-brand-strong); }
+
+.crm-m-stats { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--ks-space-3); }
+.crm-m-stat { display: grid; align-content: start; gap: 4px; min-width: 0; padding: var(--ks-space-4) var(--ks-space-3); border: 1px solid var(--ks-color-border); border-radius: var(--ks-radius-lg); background: var(--ks-color-surface); }
+.crm-m-stat span { font-size: 12px; line-height: 16px; font-weight: 600; color: var(--ks-color-text-muted); }
+.crm-m-stat strong { font-size: 17px; line-height: 22px; font-weight: 800; color: var(--ks-color-ink); font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.crm-m-stat small { font-size: 12px; line-height: 16px; color: var(--ks-color-text-muted); overflow-wrap: anywhere; }
+
+.crm-m-section { display: grid; gap: var(--ks-space-2); }
+.crm-m-section__title { margin: 0; font-size: 20px; line-height: 26px; font-weight: 700; color: var(--ks-color-ink); }
+.crm-m-row__media--warn { background: var(--ks-color-warning-soft); color: var(--ks-color-warning); }
+.crm-m-row__sub--clip { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.crm-m-row__amount { font-size: 16px; line-height: 22px; font-weight: 800; font-variant-numeric: tabular-nums; }
+.crm-m-row__chev { flex: 0 0 auto; color: var(--ks-color-text-muted); }
+.crm-m-calm { margin: 0; padding: var(--ks-space-4); border-radius: var(--ks-radius-lg); background: var(--ks-color-success-soft); color: var(--ks-color-ink); font-size: 14px; line-height: 20px; }
+
+/* Общие панели внутри нового «Обзора»: график, топ товаров и клиентов */
+.crm-mdash .crm-panel { margin: 0; padding: var(--ks-space-4); border-radius: var(--ks-radius-lg); }
+.crm-mdash .crm-panel-heading { flex-wrap: wrap; gap: var(--ks-space-1) var(--ks-space-3); }
+.crm-mdash .crm-panel-heading h2 { font-size: 20px; line-height: 26px; }
+.crm-mdash .crm-eyebrow { display: none; }
+.crm-mdash .crm-panel-heading a { display: inline-flex; align-items: center; min-height: var(--ks-size-tap); }

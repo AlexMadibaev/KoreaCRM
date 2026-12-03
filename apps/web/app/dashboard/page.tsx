@@ -8,15 +8,11 @@ import { formatCurrencyMinor as money } from '@koreacrm/ui';
 import { SalesTrend, type SalesTrendData } from '../../components/sales-trend';
 import { TopProducts, type TopProductsData } from '../../components/top-products';
 import { TopCustomers, type TopCustomersData } from '../../components/top-customers';
+import { DashboardMobile, type DashboardStore, type DashboardSummary, type LowStockItem, type StockAttention } from '../../components/dashboard-mobile';
+import { usePhoneLayout } from '../../components/mobile-shell';
 
-type Summary = {
-  revenueMinor: string; cogsMinor: string; grossProfitMinor: string; expensesMinor: string; operationalResultMinor: string;
-  customerDebtMinor: string | null; supplierDebtMinor: string; checksCount: number;
-  averageCheckMinor: string; discountsMinor: string; returnsCount: number; returnsMinor: string;
-};
-type Store = { id: string; name: string; status?: string; deletedAt?: string | null };
-type LowStockItem = { productId: string; name: string; sku: string; quantity: number; minStock: number };
-type StockAttention = { visible: boolean; total: number; items: Array<LowStockItem & { storeId: string; storeName: string }>; error?: string };
+type Summary = DashboardSummary;
+type Store = DashboardStore;
 const date = (value: Date) => `${value.getFullYear()}-${String(value.getMonth() + 1).padStart(2, '0')}-${String(value.getDate()).padStart(2, '0')}`;
 const count = (value: number | undefined) => Number.isFinite(value) ? new Intl.NumberFormat('ru-RU').format(value!) : '—';
 function reportParams(period: 'today' | 'week' | 'month', scope: 'active' | 'all', storeId: string) {
@@ -43,6 +39,7 @@ export default function DashboardPage() {
   const [topCustomersError, setTopCustomersError] = useState('');
   const [error, setError] = useState('');
   const [stockAttention, setStockAttention] = useState<StockAttention | null>(null);
+  const phone = usePhoneLayout();
 
   useEffect(() => {
     let active = true;
@@ -111,6 +108,8 @@ export default function DashboardPage() {
     ['Средний чек', summary?.averageCheckMinor],
   ];
   const stockHref = `/stock?filter=low${storeId ? `&storeId=${encodeURIComponent(storeId)}` : ''}`;
+
+  if (phone) return <CatalogShell><DashboardMobile period={period} setPeriod={setPeriod} stores={stores} storeId={storeId} setStoreId={setStoreId} scope={scope} setScope={setScope} summary={summary} error={error} trend={trend} trendError={trendError} topProducts={topProducts} topProductsError={topProductsError} canViewCustomers={canViewCustomers} topCustomers={topCustomers} topCustomersError={topCustomersError} stockAttention={stockAttention} stockHref={stockHref} /></CatalogShell>;
 
   return <CatalogShell>
     <div className="crm-page-head"><div><span className="crm-eyebrow">ПАНЕЛЬ УПРАВЛЕНИЯ</span><h1>Обзор бизнеса</h1><p>Ключевые показатели и быстрый доступ к работе магазина.</p></div><div className="crm-page-actions"><Link href="/account" className="ks-button ks-button--secondary crm-outline-button">Мой профиль <span>↗</span></Link></div></div>

@@ -24,6 +24,19 @@ export function useMobileUi(): [MobileUiMode, (mode: MobileUiMode) => void] {
   return [mode, writeMobileUi];
 }
 
+/** true — показывать экран в новом мобильном виде: выбран новый вид и ширина до 760 px. */
+export function usePhoneLayout() {
+  const [mode] = useMobileUi();
+  const [narrow, setNarrow] = useState(false);
+  useEffect(() => {
+    const media = window.matchMedia('(max-width: 760px)');
+    const update = () => setNarrow(media.matches);
+    update(); media.addEventListener('change', update);
+    return () => media.removeEventListener('change', update);
+  }, []);
+  return mode === 'new' && narrow;
+}
+
 /** Приглашение попробовать новый вид. Видно только на телефоне и только в старом виде. */
 export function MobileInvite({ mode, onEnable }: { mode: MobileUiMode; onEnable: () => void }) {
   const [hidden, setHidden] = useState(true);
