@@ -37,6 +37,45 @@ export function usePhoneLayout() {
   return mode === 'new' && narrow;
 }
 
+const EMPTY_CELL = /^[\s\-—–]*$/;
+
+function labelTable(table: HTMLTableElement) {
+  if (table.closest('.crm-m-keep-table')) return;
+  const heads = Array.from(table.querySelectorAll<HTMLTableCellElement>('thead tr:last-child th, thead tr:last-child td'));
+  const labels: string[] = [];
+  heads.forEach(cell => { for (let i = 0; i < (cell.colSpan || 1); i += 1) labels.push((cell.textContent ?? '').trim()); });
+  table.classList.add('crm-m-tablecards');
+  table.querySelectorAll<HTMLTableRowElement>('tbody tr, tfoot tr').forEach(row => {
+    const cells = Array.from(row.cells);
+    if (cells.length === 1 && cells[0]!.colSpan > 1) { row.dataset.mGroup = '1'; return; }
+    let column = 0;
+    const title = cells.find(cell => !EMPTY_CELL.test(cell.textContent ?? ''));
+    cells.forEach(cell => {
+      if (cell === title) cell.dataset.mTitle = '1'; else delete cell.dataset.mTitle;
+      if (cell === cells[0] && cell !== title && cell.querySelector('svg, img, input[type="checkbox"]')) cell.dataset.mBadge = '1'; else delete cell.dataset.mBadge;
+      const label = labels[column] ?? '';
+      if (cell.dataset.label !== label) cell.dataset.label = label;
+      const empty = EMPTY_CELL.test(cell.textContent ?? '') && !cell.querySelector('input, select, button, a, img, svg, textarea');
+      if (empty) cell.dataset.mEmpty = '1'; else delete cell.dataset.mEmpty;
+      column += cell.colSpan || 1;
+    });
+  });
+}
+
+/** В новом виде на телефоне строки таблиц показываются карточками «подпись — значение». */
+export function useTableCards(enabled: boolean) {
+  useEffect(() => {
+    if (!enabled) return;
+    const main = document.getElementById('cabinet-content'); if (!main) return;
+    let frame = 0;
+    const run = () => { frame = 0; main.querySelectorAll('table').forEach(table => labelTable(table)); };
+    run();
+    const observer = new MutationObserver(() => { if (!frame) frame = requestAnimationFrame(run); });
+    observer.observe(main, { childList: true, subtree: true, characterData: true });
+    return () => { observer.disconnect(); if (frame) cancelAnimationFrame(frame); main.querySelectorAll('table.crm-m-tablecards').forEach(table => table.classList.remove('crm-m-tablecards')); };
+  }, [enabled]);
+}
+
 /** Приглашение попробовать новый вид. Видно только на телефоне и только в старом виде. */
 export function MobileInvite({ mode, onEnable }: { mode: MobileUiMode; onEnable: () => void }) {
   const [hidden, setHidden] = useState(true);

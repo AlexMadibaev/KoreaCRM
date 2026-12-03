@@ -115,3 +115,66 @@ dialog.crm-m-sheet--full { height: calc(100dvh - env(safe-area-inset-top) - 16px
 .crm-mdash .crm-panel-heading h2 { font-size: 20px; line-height: 26px; }
 .crm-mdash .crm-eyebrow { display: none; }
 .crm-mdash .crm-panel-heading a { display: inline-flex; align-items: center; min-height: var(--ks-size-tap); }
+
+/* ---------- Таблицы → карточки (useTableCards). Только новый вид на телефоне. ---------- */
+@media (max-width: 760px) {
+  html[data-mobile-ui='new'] .crm-main :has(> table.crm-m-tablecards) { overflow: visible !important; max-width: 100% !important; border: 0 !important; background: transparent !important; box-shadow: none !important; padding: 0 !important; }
+  html[data-mobile-ui='new'] table.crm-m-tablecards { display: block; width: 100% !important; min-width: 0 !important; border: 0; background: transparent; }
+  html[data-mobile-ui='new'] table.crm-m-tablecards thead { display: none; }
+  html[data-mobile-ui='new'] table.crm-m-tablecards :is(tbody, tfoot) { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--ks-space-2); }
+  html[data-mobile-ui='new'] table.crm-m-tablecards tfoot { margin-top: var(--ks-space-2); }
+  html[data-mobile-ui='new'] table.crm-m-tablecards tr { display: grid; grid-template-columns: minmax(0, 1fr); gap: 2px; padding: var(--ks-space-3) var(--ks-space-4); border: 1px solid var(--ks-color-border); border-radius: var(--ks-radius-lg); background: var(--ks-color-surface); box-shadow: none; }
+  html[data-mobile-ui='new'] table.crm-m-tablecards tr[data-m-group] { padding: var(--ks-space-3) var(--ks-space-1) 0; border: 0; background: transparent; }
+  html[data-mobile-ui='new'] table.crm-m-tablecards tr[data-m-group] > * { display: block; text-align: left !important; padding: 0; border: 0; background: transparent; font-size: 13px; line-height: 16px; font-weight: 700; color: var(--ks-color-text-muted); }
+  html[data-mobile-ui='new'] table.crm-m-tablecards tr:active:not([data-m-group]) { background: var(--ks-color-brand-wash); }
+  html[data-mobile-ui='new'] table.crm-m-tablecards :is(td, th) { position: static !important; display: flex; align-items: baseline; justify-content: space-between; gap: var(--ks-space-3); min-width: 0 !important; width: auto !important; max-width: none !important; height: auto !important; min-height: 0 !important; overflow: visible !important; padding: 3px 0 !important; border: 0 !important; background: transparent !important; box-shadow: none !important; font-size: 14px; line-height: 20px; text-align: right !important; white-space: normal !important; overflow-wrap: anywhere; }
+  html[data-mobile-ui='new'] table.crm-m-tablecards :is(td, th)::before { content: attr(data-label); flex: 0 1 46%; min-width: 0; color: var(--ks-color-text-muted); font-size: 13px; line-height: 20px; font-weight: 500; text-align: left; }
+  html[data-mobile-ui='new'] table.crm-m-tablecards :is(td, th)[data-label='']::before { display: none; }
+  html[data-mobile-ui='new'] table.crm-m-tablecards :is(td, th)[data-m-empty] { display: none; }
+  /* Первая ячейка с текстом — заголовок карточки; значок статуса перед ним уходит в правый верхний угол */
+  html[data-mobile-ui='new'] table.crm-m-tablecards tr { position: relative; }
+  html[data-mobile-ui='new'] table.crm-m-tablecards [data-m-title] { order: -1; justify-content: flex-start; padding: 0 0 6px !important; font-size: 16px; line-height: 22px; font-weight: 700; text-align: left !important; }
+  html[data-mobile-ui='new'] table.crm-m-tablecards tr:has([data-m-badge]) [data-m-title] { padding-right: 36px !important; }
+  html[data-mobile-ui='new'] table.crm-m-tablecards [data-m-title] > :is(a, button) { font-size: inherit; line-height: inherit; }
+  html[data-mobile-ui='new'] table.crm-m-tablecards [data-m-title]::before { display: none; }
+  html[data-mobile-ui='new'] table.crm-m-tablecards [data-m-badge] { position: absolute !important; top: var(--ks-space-3); right: var(--ks-space-3); padding: 0 !important; }
+  html[data-mobile-ui='new'] table.crm-m-tablecards [data-m-badge]::before { display: none; }
+  html[data-mobile-ui='new'] table.crm-m-tablecards :is(td, th) :is(button, a.ks-button, select, input:not([type='checkbox'])) { min-height: 40px; }
+}
+
+/* ---------- Фильтры за кнопкой (FilterChips). Только новый вид на телефоне. ---------- */
+.crm-m-filter-toggle { display: inline-flex; align-items: center; justify-content: center; gap: var(--ks-space-2); min-height: 44px; padding: 0 var(--ks-space-4); border: 1px solid var(--ks-color-border-strong); border-radius: var(--ks-radius-pill); background: var(--ks-color-surface); color: var(--ks-color-ink); font-family: inherit; font-size: 14px; line-height: 20px; font-weight: 700; cursor: pointer; }
+.crm-m-filter-toggle[aria-expanded='true'] { border-color: var(--ks-color-brand-strong); background: var(--ks-color-brand-soft); color: var(--ks-color-brand-strong); }
+.crm-m-filter-toggle:focus-visible { outline: 2px solid var(--ks-color-brand-strong); outline-offset: 2px; }
+.crm-m-filter-count { display: inline-flex; align-items: center; justify-content: center; min-width: 22px; height: 22px; padding: 0 6px; border-radius: var(--ks-radius-pill); background: var(--ks-color-brand); color: var(--ks-color-on-brand); font-size: 12px; font-weight: 800; }
+.crm-main .crm-chips.crm-m-filterable { display: flex !important; flex-direction: column !important; flex-wrap: nowrap !important; align-items: stretch !important; overflow: visible !important; }
+.crm-m-filterable > .crm-m-filter-toggle { align-self: flex-start; order: 1; }
+.crm-m-filterable > .crm-chip:has(input:not([type]), input[type='search'], input[type='text']) { order: 0; }
+.crm-m-filterable > .crm-chip { order: 2; }
+.crm-m-filterable:not(.is-open) > .crm-chip:not(:has(input:not([type]), input[type='search'], input[type='text'])) { display: none; }
+
+@media (max-width: 760px) {
+  /* Вся карточка нажимается как её заголовок-ссылка (приём «растянутая ссылка») */
+  html[data-mobile-ui='new'] table.crm-m-tablecards [data-m-title] > :is(a, button):only-child::after { content: ''; position: absolute; inset: 0; border-radius: var(--ks-radius-lg); }
+  html[data-mobile-ui='new'] table.crm-m-tablecards :is(td, th):not([data-m-title]) :is(a, button, input, select, label) { position: relative; z-index: 1; }
+}
+
+@media (max-width: 760px) {
+  /* Боковые карточки (клиент, смена, документ) открываются листом снизу */
+  html[data-mobile-ui='new'] dialog.crm-document-drawer { inset: auto 0 0 0 !important; box-sizing: border-box; width: 100% !important; max-width: 100% !important; height: calc(100dvh - env(safe-area-inset-top) - 16px) !important; max-height: none !important; margin: 0 !important; border: 0 !important; border-radius: var(--ks-radius-shell) var(--ks-radius-shell) 0 0 !important; box-shadow: var(--ks-shadow-sheet); }
+  html[data-mobile-ui='new'] dialog.crm-document-drawer[open] { animation: crm-m-sheet-in var(--ks-motion-sheet) var(--ks-ease-out); }
+  html[data-mobile-ui='new'] dialog.crm-document-drawer::backdrop { background: var(--ks-color-overlay); }
+  html[data-mobile-ui='new'] .crm-document-drawer-head { position: relative; flex-direction: row-reverse; justify-content: space-between; padding: var(--ks-space-5) var(--ks-space-4) var(--ks-space-3); }
+  html[data-mobile-ui='new'] .crm-document-drawer-head::before { content: ''; position: absolute; top: 8px; left: 50%; width: 40px; height: 4px; margin-left: -20px; border-radius: var(--ks-radius-pill); background: var(--ks-color-border-strong); }
+  html[data-mobile-ui='new'] .crm-document-drawer-head h2 { font-size: 20px; line-height: 26px; font-weight: 700; overflow-wrap: anywhere; }
+  html[data-mobile-ui='new'] .crm-document-drawer-head button { width: var(--ks-size-tap); height: var(--ks-size-tap); border: 0; border-radius: var(--ks-radius-pill); background: var(--ks-color-surface-sunken); }
+  html[data-mobile-ui='new'] .crm-document-drawer-body { padding: var(--ks-space-4) var(--ks-space-4) calc(var(--ks-space-5) + env(safe-area-inset-bottom)); }
+}
+
+/* Миниатюра товара в каталоге — только в новом виде на телефоне */
+.crm-m-thumb { display: none; }
+@media (max-width: 760px) {
+  html[data-mobile-ui='new'] .crm-catalog-item { display: grid !important; grid-template-columns: 56px minmax(0, 1fr); column-gap: var(--ks-space-3); row-gap: 2px; align-items: start; }
+  html[data-mobile-ui='new'] .crm-catalog-item > :not(.crm-m-thumb) { grid-column: 2; min-width: 0; }
+  html[data-mobile-ui='new'] .crm-catalog-item .crm-m-thumb { display: grid; place-items: center; grid-column: 1; grid-row: 1 / span 3; width: 56px; height: 56px; border: 1px solid var(--ks-color-border); border-radius: var(--ks-radius-md); background: var(--ks-color-surface-sunken); object-fit: cover; align-self: start; color: var(--ks-color-text-muted); font-size: 18px; font-weight: 700; }
+}

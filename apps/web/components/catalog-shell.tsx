@@ -10,7 +10,7 @@ import { accessToken, ensureAccessToken } from '../lib/session';
 
 import { cabinetGroups, cabinetLinkActive, createLinks, visibleCabinetLinks } from '../lib/cabinet-navigation';
 import { mobileTabs } from '../lib/mobile-ui';
-import { CreateSheet, MobileInvite, MobileTabBar, MoreSheet, useMobileUi } from './mobile-shell';
+import { CreateSheet, MobileInvite, MobileTabBar, MoreSheet, useMobileUi, usePhoneLayout, useTableCards } from './mobile-shell';
 import { ArrowLeftRight, Bell, Building2, ChevronDown, Download, LayoutDashboard, Menu, Package, Plus, ReceiptText, Users, Wallet, X } from 'lucide-react';
 
 const groupIcons: Record<string, ComponentType<{ size?: number; 'aria-hidden'?: boolean }>> = { overview: LayoutDashboard, catalog: Package, tills: ReceiptText, movement: ArrowLeftRight, money: Wallet, people: Users, company: Building2 };
@@ -32,6 +32,8 @@ export function CatalogShell({ children }: { children: React.ReactNode }) {
   const [mobileUi, setMobileUi] = useMobileUi();
   const [createOpen, setCreateOpen] = useState(false);
   const [moreOpen, setMoreOpen] = useState(false);
+  const phone = usePhoneLayout();
+  useTableCards(phone && ready);
   const [hash, setHash] = useState('');
   const createRef = useRef<HTMLDetailsElement>(null);
   useEffect(() => {
