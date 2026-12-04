@@ -216,8 +216,8 @@ export class FinanceService {
     const earned = await tx.employeeRewardTransaction.aggregate({ where: { employeeId, saleId: { in: sales.map(sale => sale.id) } }, _sum: { deltaMinor: true } });
     const payout = await tx.employeeRewardPayout.findUnique({ where: { cashShiftId: shiftId } });
     const earnedMinor = earned._sum.deltaMinor ?? new Prisma.Decimal(0);
-    // A reversal of a previously paid receipt reduces the available balance for later shifts.
-    const payableMinor = payout ? new Prisma.Decimal(0) : Prisma.Decimal.max(0, Prisma.Decimal.min(earnedMinor, employee.rewardBalanceMinor));
+    // Include unpaid rewards from previous shifts; reversals reduce the available balance.
+    const payableMinor = payout ? new Prisma.Decimal(0) : Prisma.Decimal.max(0, employee.rewardBalanceMinor);
     return { employee, earnedMinor, payableMinor, paidMinor: payout?.amountMinor ?? new Prisma.Decimal(0) };
   }
   async closeShift(storeId: string, id: string, input: z.infer<typeof closeShiftSchema>, actorId: string) {
@@ -231,22 +231,22 @@ export class FinanceService {
         throw new ConflictException('Cash shift is already closed');
       }
       const reward = await this.shiftReward(tx, id, shift.openedById);
-      if (!money(input.rewardPayoutMinor ?? '0').eq(reward.payableMinor)) throw new ConflictException('Reward changed or was not confirmed. Refresh the shift report and confirm the payout.');
       const actual = money(input.actualCashMinor);
-      if (actual.lt(reward.payableMinor)) throw new ConflictException('Insufficient counted cash for employee reward payout');
+      const payoutMinor = Prisma.Decimal.min(reward.payableMinor, actual);
+      if (!money(input.rewardPayoutMinor ?? '0').eq(payoutMinor)) throw new ConflictException('Reward changed or was not confirmed. Refresh the shift report and confirm the payout.');
       const variance = actual.minus(shift.expectedCashMinor);
       if (!variance.isZero() && !input.comment) throw new BadRequestException('Comment is required for closing cash discrepancy');
       // The shortage or surplus is booked inside the shift being closed, so the next shift starts clean.
       if (!variance.isZero()) await this.postCashInTransaction(tx, { storeId, shiftId: id, actorId, type: 'CORRECTION', amount: variance, sourceType: 'SHIFT_CLOSE_VARIANCE', sourceId: id, comment: input.comment });
-      if (reward.payableMinor.gt(0)) {
-        const balance = reward.employee.rewardBalanceMinor.minus(reward.payableMinor);
-        await tx.employeeRewardPayout.create({ data: { cashShiftId: id, employeeId: shift.openedById, amountMinor: reward.payableMinor, balanceAfterMinor: balance } });
+      if (payoutMinor.gt(0)) {
+        const balance = reward.employee.rewardBalanceMinor.minus(payoutMinor);
+        await tx.employeeRewardPayout.create({ data: { cashShiftId: id, employeeId: shift.openedById, amountMinor: payoutMinor, balanceAfterMinor: balance } });
         await tx.user.update({ where: { id: shift.openedById }, data: { rewardBalanceMinor: balance } });
-        await this.postCashInTransaction(tx, { storeId, shiftId: id, actorId, type: 'WITHDRAWAL', amount: reward.payableMinor.neg(), sourceType: 'EMPLOYEE_REWARD_PAYOUT', sourceId: id, comment: `Вознаграждение: ${reward.employee.name}` });
+        await this.postCashInTransaction(tx, { storeId, shiftId: id, actorId, type: 'WITHDRAWAL', amount: payoutMinor.neg(), sourceType: 'EMPLOYEE_REWARD_PAYOUT', sourceId: id, comment: `Вознаграждение: ${reward.employee.name}` });
       }
-      const closingCash = actual.minus(reward.payableMinor);
+      const closingCash = actual.minus(payoutMinor);
       const updated = await tx.cashShift.update({ where: { id }, data: { status: 'CLOSED', actualCashMinor: actual, closingCashMinor: closingCash, closingComment: input.comment || null, closedById: actorId, closedAt: new Date() } });
-      await tx.auditLog.create({ data: { userId: actorId, action: 'CASH_SHIFT_CLOSED', entityType: 'CashShift', entityId: id, newValue: { expectedCashMinor: shift.expectedCashMinor.toString(), actualCashMinor: actual.toString(), varianceMinor: variance.toString(), rewardPayoutMinor: reward.payableMinor.toString(), rewardEmployeeId: shift.openedById, closingCashMinor: closingCash.toString(), comment: input.comment ?? null } } });
+      await tx.auditLog.create({ data: { userId: actorId, action: 'CASH_SHIFT_CLOSED', entityType: 'CashShift', entityId: id, newValue: { expectedCashMinor: shift.expectedCashMinor.toString(), actualCashMinor: actual.toString(), varianceMinor: variance.toString(), rewardPayoutMinor: payoutMinor.toString(), rewardEmployeeId: shift.openedById, closingCashMinor: closingCash.toString(), comment: input.comment ?? null } } });
       return updated;
     });
   }

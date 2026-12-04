@@ -88,10 +88,10 @@ export function ShiftCard({ row, canManage, onClose, onChanged }: { row: ShiftRo
     event.preventDefault();
     await run(async () => setClosing(await api<Report>(`${base}/report`)));
   }
-  async function confirmClose() {
+  async function confirmClose(rewardPayoutMinor: string) {
     if (!closing) return;
     await run(async () => {
-      const closed = await withDiscrepancyComment(comment => api<{ closingCashMinor: string }>(`${base}/close`, { method: 'POST', body: JSON.stringify({ actualCashMinor: actualMinor, rewardPayoutMinor: closing.reward?.payableMinor, comment }) }));
+      const closed = await withDiscrepancyComment(comment => api<{ closingCashMinor: string }>(`${base}/close`, { method: 'POST', body: JSON.stringify({ actualCashMinor: actualMinor, rewardPayoutMinor, comment }) }));
       setNotice(`Смена закрыта. Остаток в кассе: ${amount(closed.closingCashMinor)} смн.`);
       setClosing(null); setActualMinor('');
     });
@@ -188,7 +188,7 @@ export function ShiftCard({ row, canManage, onClose, onChanged }: { row: ShiftRo
         <ProductTable lines={activity.products.returned} profit={false} amountLabel="Сумма возврата" />
       </div>}
     </div>
-    {closing && <ShiftRewardConfirmation preview={closing} actualMinor={actualMinor} busy={busy} onClose={() => setClosing(null)} onConfirm={() => void confirmClose()} />}
+    {closing && <ShiftRewardConfirmation preview={closing} actualMinor={actualMinor} busy={busy} onClose={() => setClosing(null)} onConfirm={payoutMinor => void confirmClose(payoutMinor)} />}
   </CabinetDrawer>;
 }
 

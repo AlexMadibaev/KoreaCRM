@@ -174,7 +174,7 @@ export default function FinancePage() {
         </label>
         {canManageExpenseStatus && <div className={styles.filters} role="group" aria-label="Фильтр по статусу оплаты">
           {[{ value: '' as const, label: 'Все' }, ...expenseStatuses.slice().reverse()].map(status => (
-            <button type="button" key={status.value} aria-pressed={expenseStatusFilter === status.value} disabled={busy} onClick={() => setExpenseStatusFilter(status.value)}>{status.label}</button>
+            <button type="button" className="ks-control" key={status.value} aria-pressed={expenseStatusFilter === status.value} disabled={busy} onClick={() => setExpenseStatusFilter(status.value)}>{status.label}</button>
           ))}
         </div>}
       </div>
@@ -203,8 +203,8 @@ export default function FinancePage() {
                 onChange={event => void changeExpenseStatus(expense, event.target.value as ExpenseStatus)}
               >{expenseStatuses.map(status => <option key={status.value} value={status.value}>{status.label}</option>)}</select>}
               {can('finance.edit') && <>
-                <button type="button" className={styles.iconButton} disabled={busy} title="Изменить" aria-label={`Изменить расход: ${title}`} onClick={() => editExpense(expense)}><Pencil size={17} aria-hidden="true" /></button>
-                <button type="button" className={styles.iconButton} data-danger disabled={busy} title="Удалить" aria-label={`Удалить расход: ${title}`} onClick={() => void deleteExpense(expense)}><Trash2 size={17} aria-hidden="true" /></button>
+                <button type="button" className={`ks-control ${styles.iconButton}`} disabled={busy} title="Изменить" aria-label={`Изменить расход: ${title}`} onClick={() => editExpense(expense)}><Pencil size={17} aria-hidden="true" /></button>
+                <button type="button" className={`ks-control ${styles.iconButton}`} data-danger disabled={busy} title="Удалить" aria-label={`Удалить расход: ${title}`} onClick={() => void deleteExpense(expense)}><Trash2 size={17} aria-hidden="true" /></button>
               </>}
             </div>
           </li>;
@@ -216,7 +216,7 @@ export default function FinancePage() {
         {expenseFormOpen && <form onSubmit={addExpense}>
           <header className={styles.dialogHeader}>
             <h3 id="expense-form-heading">{editedExpense ? 'Редактировать расход' : 'Новый расход'}</h3>
-            <button type="button" className={styles.iconButton} aria-label="Закрыть" disabled={busy} onClick={resetExpenseForm}><X size={20} aria-hidden="true" /></button>
+            <button type="button" className={`ks-control ${styles.iconButton}`} aria-label="Закрыть" disabled={busy} onClick={resetExpenseForm}><X size={20} aria-hidden="true" /></button>
           </header>
           {error && <p role="alert" className={styles.error}>{error}</p>}
           <fieldset className={styles.fields} disabled={busy}>

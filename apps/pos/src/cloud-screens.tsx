@@ -122,8 +122,11 @@ function CloseShiftModal({ client, storeId, shiftId, expectedMinor, reward, hasQ
   const [busy, setBusy] = useState(false), [error, setError] = useState('');
   const variance = cashVariance(counted || '0', expectedMinor) ?? 0n;
   const [confirmed, setConfirmed] = useState(false);
-  const payout = BigInt(reward?.payableMinor ?? '0');
-  const remaining = BigInt(counted || '0') - payout;
+  const payable = BigInt(reward?.payableMinor ?? '0');
+  const cash = BigInt(counted || '0');
+  const payout = cash < payable ? cash : payable;
+  const deferred = payable - payout;
+  const remaining = cash - payout;
   async function close() {
     if (hasQueuedSales || queuedCashMinor > 0n) { setError('Сначала отправьте все сохранённые продажи, включая безналичные.'); return; }
     if (!reward || !confirmed || remaining < 0n) return;
@@ -139,7 +142,7 @@ function CloseShiftModal({ client, storeId, shiftId, expectedMinor, reward, hasQ
     <label className="cs-outlined"><span>Пересчитанные наличные до выплаты %</span><MoneyInput autoFocus valueMinor={counted} onMinorChange={value => { setCounted(value); setConfirmed(false); }} /><em>смн.</em></label>
     <p className={variance === 0n ? 'cs-ok' : 'cs-error'}>{varianceLabel(variance)}</p>
     {variance !== 0n && <label className="cs-outlined is-area is-required"><span>Причина расхождения *</span><textarea value={comment} onChange={event => setComment(event.target.value)} maxLength={1000} /></label>}
-    {reward ? <><p>Вознаграждение сотруднику <strong>{reward.employeeName}</strong>: <strong>{formatMinor(payout)} смн.</strong></p><p>Останется для следующей смены: <strong>{formatMinor(remaining)} смн.</strong></p>{remaining < 0n && <p className="cs-error">Наличных недостаточно для выплаты. Пополните кассу перед закрытием.</p>}<label><input type="checkbox" checked={confirmed} onChange={event => setConfirmed(event.target.checked)} /> Наличные пересчитаны, выплату и остаток подтверждаю.</label><p className="cs-caption">Заберите вознаграждение после успешного закрытия. Повторно выплата не проводится.</p></> : <p className="cs-error">Обновите сервер для расчёта вознаграждения при закрытии.</p>}
+    {reward ? <><p>Вознаграждение сотруднику <strong>{reward.employeeName}</strong>: <strong>{formatMinor(payable)} смн.</strong></p><p>Выплатить сейчас: <strong>{formatMinor(payout)} смн.</strong>, перенести на следующую смену: <strong>{formatMinor(deferred)} смн.</strong></p><p>Останется для следующей смены: <strong>{formatMinor(remaining)} смн.</strong></p><label><input type="checkbox" checked={confirmed} onChange={event => setConfirmed(event.target.checked)} /> Наличные пересчитаны, выплату и остаток подтверждаю.</label><p className="cs-caption">Заберите вознаграждение после успешного закрытия. Повторно выплата не проводится.</p></> : <p className="cs-error">Обновите сервер для расчёта вознаграждения при закрытии.</p>}
     {(hasQueuedSales || queuedCashMinor > 0n) && <p className="cs-error">Перед закрытием отправьте все сохранённые чеки.</p>}
     {error && <p className="cs-error">{error}</p>}
   </Modal>;

@@ -36,7 +36,7 @@ function fixture() {
     auditLog: { create: async () => ({}) },
   };
   const db = { store: { findFirst: async () => ({ id: 'store' }) }, $transaction: async (callback: (tx: typeof tx) => Promise<unknown>) => callback(tx) } as unknown as DatabaseService;
-  return { service: new FinanceService(db), balances, operations, payouts, shift: () => shift, setBalance: (value: number) => { balances.first = d(value); } };
+  return { service: new FinanceService(db), balances, operations, payouts, shift: () => shift, setBalance: (value: number) => { balances.first = d(value); }, setEarned: (value: number) => { earned = d(value); } };
 }
 
 test('two successive shifts pay their opener once and carry cash after payout to the next cashier', async () => {
@@ -59,13 +59,47 @@ test('two successive shifts pay their opener once and carry cash after payout to
   assert.equal(f.balances.second.toString(), '0');
 });
 
-test('unconfirmed/stale payout and insufficient cash fail before writes', async () => {
+test('unconfirmed or stale payout fails before writes', async () => {
   const f = fixture();
   await assert.rejects(f.service.closeShift('store', 'shift-a', { actualCashMinor: '1000' }, 'first'), ConflictException);
   await assert.rejects(f.service.closeShift('store', 'shift-a', { actualCashMinor: '1000', rewardPayoutMinor: '29' }, 'first'), ConflictException);
   await assert.rejects(f.service.closeShift('store', 'shift-a', { actualCashMinor: '20', rewardPayoutMinor: '30' }, 'first'), ConflictException);
   assert.equal(f.operations.length, 0);
   assert.equal(f.payouts.size, 0);
+});
+
+test('cash shortage pays available cash once and carries the reward to the next shift', async () => {
+  const f = fixture();
+  const close = { actualCashMinor: '20', rewardPayoutMinor: '20', comment: 'Пересчёт наличных' };
+  await f.service.closeShift('store', 'shift-a', close, 'closer');
+  await f.service.closeShift('store', 'shift-a', close, 'closer');
+  assert.equal(f.shift().status, 'CLOSED');
+  assert.equal(f.shift().closingCashMinor?.toString(), '0');
+  assert.equal(f.shift().expectedCashMinor.toString(), '0');
+  assert.equal(String(f.payouts.get('shift-a')?.amountMinor), '20');
+  assert.equal(f.balances.first.toString(), '10');
+  assert.equal(f.operations.length, 2);
+  assert.equal(String(f.operations[0].amountMinor), '-980');
+  assert.equal(String(f.operations[1].amountMinor), '-20');
+
+  await f.service.openShift('store', { deviceId: 'pos', openingCashMinor: '100', comment: 'Внесение при открытии' }, 'first');
+  f.setEarned(0);
+  await f.service.closeShift('store', 'shift-b', { actualCashMinor: '100', rewardPayoutMinor: '10' }, 'closer');
+  assert.equal(f.balances.first.toString(), '0');
+  assert.equal(String(f.payouts.get('shift-b')?.amountMinor), '10');
+  assert.equal(f.shift().closingCashMinor?.toString(), '90');
+});
+
+test('zero counted cash closes without a payout and preserves the full reward on retry', async () => {
+  const f = fixture();
+  const close = { actualCashMinor: '0', rewardPayoutMinor: '0', comment: 'Наличность отсутствует' };
+  await f.service.closeShift('store', 'shift-a', close, 'first');
+  await f.service.closeShift('store', 'shift-a', close, 'first');
+  assert.equal(f.shift().status, 'CLOSED');
+  assert.equal(f.shift().closingCashMinor?.toString(), '0');
+  assert.equal(f.balances.first.toString(), '30');
+  assert.equal(f.payouts.size, 0);
+  assert.equal(f.operations.length, 1);
 });
 
 test('reversal of a previously paid sale reduces the next available payout', async () => {
