@@ -1,3 +1,4 @@
+import { desktopAutofocus } from './mobile-layout';
 import { useEffect, useMemo, useState, type ReactNode } from 'react';
 import type { createApiClient } from '@koreacrm/api-client';
 import { MoneyInput, todayDateInput, TypedInput } from '@koreacrm/ui';
@@ -33,7 +34,7 @@ export function OpenShiftModal({ client, storeId, deviceId, storeName, errorText
   return <Modal title="Открытие смены" onClose={onClose} action={{ label: 'ОТКРЫТЬ СМЕНУ', tone: 'primary', onClick: () => void open(), disabled: busy || previous === undefined }}>
     <p className="cs-caption">Сверка денег в кассе</p>
     <div className="cs-field"><span>Касса</span><strong>{storeName}</strong></div>
-    <label className="cs-input"><span>Сумма денег в кассе</span><MoneyInput autoFocus valueMinor={counted} onMinorChange={setCounted} /></label>
+    <label className="cs-input"><span>Сумма денег в кассе</span><MoneyInput autoFocus={desktopAutofocus()} disabled={busy || previous === undefined} valueMinor={counted} onMinorChange={setCounted} /></label>
     {variance !== 0n && <div className="cs-note"><p>Расчётная сумма в кассе: <strong>{formatMinor(expected)} смн.</strong></p><p>Расхождение по кассе: <strong>{varianceLabel(variance)}</strong></p><p>Расхождение будет записано в смену с вашим комментарием.</p></div>}
     {variance !== 0n && <label className={`cs-input${!comment.trim() ? ' is-required' : ''}`}><span>Комментарий *</span><textarea value={comment} onChange={event => setComment(event.target.value)} maxLength={1000} /></label>}
     {error && <p className="cs-error" role="alert">{error}</p>}
@@ -45,7 +46,7 @@ export function CustomerPickerModal({ customers, search, onSearch, onPick, onClo
   useOverlayKeys({ escape: onClose, enter: matches[0] && search.trim() ? () => onPick(matches[0]!) : undefined });
   return <div className="cs-overlay is-top" onMouseDown={event => { if (event.target === event.currentTarget) onClose(); }}>
     <section className="cs-dropdown" role="dialog" aria-modal="true" aria-label="Поиск покупателя">
-      <label className="cs-dropdown-search"><Icon name="search" size={28} /><input autoFocus value={search} onChange={event => onSearch(event.target.value)} placeholder="Поиск покупателя по имени, телефону" /><button type="button" className="cs-text-button" onClick={onClose}>ЗАКРЫТЬ <Kbd>ESC</Kbd></button></label>
+      <label className="cs-dropdown-search"><Icon name="search" size={28} /><input autoFocus={desktopAutofocus()} value={search} onChange={event => onSearch(event.target.value)} placeholder="Поиск покупателя по имени, телефону" /><button type="button" className="cs-text-button" onClick={onClose}>ЗАКРЫТЬ <Kbd>ESC</Kbd></button></label>
       <ul>
         {matches.map(customer => <li key={customer.id}><button type="button" onClick={() => onPick(customer)}><strong>{fullName(customer)}</strong>{customer.debtBalanceMinor && customer.debtBalanceMinor !== '0' ? <span className="cs-orange"> • Долг {formatMinor(customer.debtBalanceMinor)}смн.</span> : <small> • {customer.phone}</small>}</button></li>)}
         <li><button type="button" onClick={() => onPick(null)}><strong>Розничный покупатель</strong></button></li>
@@ -75,7 +76,7 @@ export function CustomerCreateModal({ initial, canDiscount, loyaltyMode, onCreat
     if (problem) setError(problem);
   }
   return <Modal title="Создание клиента" onClose={onClose} width={500} action={{ label: busy ? 'СОЗДАНИЕ…' : 'СОЗДАТЬ', tone: 'accent', onClick: () => void create(), disabled: busy }}>
-    <label className="cs-outlined"><span>Имя покупателя *</span><input autoFocus value={name} onChange={event => setName(event.target.value)} maxLength={200} /><Icon name="userCircle" size={22} /></label>
+    <label className="cs-outlined"><span>Имя покупателя *</span><input autoFocus={desktopAutofocus()} value={name} onChange={event => setName(event.target.value)} maxLength={200} /><Icon name="userCircle" size={22} /></label>
     <div className="cs-row-head"><span>Телефон</span><button type="button" className="cs-text-button is-blue" onClick={() => setPhones(current => [...current, ''])}>+ ДОБАВИТЬ НОМЕР ТЕЛЕФОНА</button></div>
     {phones.map((phone, index) => <label className="cs-outlined" key={index}><span>Телефон{index ? ` ${index + 1}` : ''}</span><TypedInput type="tel" value={phone} onChange={event => setPhones(current => current.map((value, position) => position === index ? event.target.value : value))} placeholder="+992901234567" /><Icon name="phone" size={22} /></label>)}
     <label className="cs-outlined"><span>Email</span><input type="email" value={email} onChange={event => setEmail(event.target.value)} /><Icon name="at" size={22} /></label>
@@ -110,7 +111,7 @@ export function ReceiptDiscountModal({ baseMinor, currentMinor, onApply, onClose
     <div className="cs-discount-pop" role="dialog" aria-label="Размер скидки">
       <header><strong>Размер скидки</strong><span>{formatMinor(capped)}смн.</span></header>
       <div className="cs-segment">{(['percent', 'sum'] as const).map(option => <button type="button" key={option} className={unit === option ? 'is-on' : ''} onClick={() => setUnit(option)}>{option === 'percent' ? '%' : 'СМН.'}</button>)}</div>
-      {unit === 'percent' ? <label className="cs-outlined"><TypedInput autoFocus inputMode="decimal" value={text} onChange={event => setText(event.target.value)} /><em>%</em></label> : <label className="cs-outlined"><MoneyInput autoFocus valueMinor={sum} onMinorChange={setSum} /><em>смн.</em></label>}
+      {unit === 'percent' ? <label className="cs-outlined"><TypedInput autoFocus={desktopAutofocus()} inputMode="decimal" value={text} onChange={event => setText(event.target.value)} /><em>%</em></label> : <label className="cs-outlined"><MoneyInput autoFocus={desktopAutofocus()} valueMinor={sum} onMinorChange={setSum} /><em>смн.</em></label>}
       <button type="button" className="cs-action is-primary is-small" onClick={() => onApply(capped)}>ГОТОВО</button>
     </div>
   </div>;
@@ -211,7 +212,7 @@ export function ReturnReasonModal({ totalMinor, onConfirm, onClose, busy }: { to
   const [reason, setReason] = useState('');
   return <Modal title="Возврат без чека" onClose={onClose} action={{ label: `ВЫДАТЬ ${formatMinor(totalMinor)} СМН.`, tone: 'accent', disabled: busy || reason.trim().length < 5, onClick: () => onConfirm(reason.trim()) }}>
     <p className="cs-caption">Деньги выдаются наличными из кассы. Операция попадёт в отчёт смены и журнал действий.</p>
-    <label className="cs-input is-required"><span>Причина возврата *</span><textarea autoFocus value={reason} onChange={event => setReason(event.target.value)} maxLength={500} placeholder="Например, брак, покупатель потерял чек" /></label>
+    <label className="cs-input is-required"><span>Причина возврата *</span><textarea autoFocus={desktopAutofocus()} value={reason} onChange={event => setReason(event.target.value)} maxLength={500} placeholder="Например, брак, покупатель потерял чек" /></label>
   </Modal>;
 }
 

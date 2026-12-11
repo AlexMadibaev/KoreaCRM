@@ -4,6 +4,7 @@ import { DatabaseService } from '../database.service';
 import type { z } from 'zod';
 import { brandSchema, categorySchema, posProductQuerySchema, productQuerySchema, productSchema, productUpdateSchema, storeSettingsSchema } from './catalog.schemas';
 import { suggestCategory } from './category-rules';
+import { invalidateProductSearch, orderProductSearch, productSearchIds, productSearchPage } from './product-search';
 
 type BrandInput = z.infer<typeof brandSchema>;
 type CategoryInput = z.infer<typeof categorySchema>;
@@ -165,17 +166,16 @@ export class CatalogService {
       categoryId: query.categoryId,
       sku: query.sku,
       barcodes: query.barcode ? { some: { value: query.barcode } } : undefined,
-      OR: query.search ? [
-        { name: { contains: query.search, mode: 'insensitive' } },
-        { sku: { contains: query.search, mode: 'insensitive' } },
-        { barcodes: { some: { value: query.search } } },
-      ] : undefined,
+      OR: undefined,
     };
+    const matches = await productSearchIds(this.db, query.search);
+    const searchPage = matches === null ? null : await productSearchPage(this.db, where, matches, query.page, query.limit);
+    if (searchPage) where.id = { in: searchPage.ids };
     const [items, total] = await this.db.$transaction([
-      this.db.product.findMany({ where, include: { brand: true, category: true, barcodes: true, images: { orderBy: { sortOrder: 'asc' } } }, orderBy: { createdAt: 'desc' }, skip: (query.page - 1) * query.limit, take: query.limit }),
+      this.db.product.findMany({ where, include: { brand: true, category: true, barcodes: true, images: { orderBy: { sortOrder: 'asc' } } }, orderBy: { createdAt: 'desc' }, skip: searchPage ? 0 : (query.page - 1) * query.limit, take: query.limit }),
       this.db.product.count({ where }),
     ]);
-    return { items, total, page: query.page, limit: query.limit };
+    return { items: orderProductSearch(items, searchPage?.ids), total: searchPage?.total ?? total, page: query.page, limit: query.limit };
   }
 
   async posCategories(storeId: string) {
@@ -196,40 +196,38 @@ export class CatalogService {
       deletedAt: null,
       status: 'ACTIVE',
       categoryId: query.uncategorized ? null : query.categoryId,
-      OR: query.search ? [
-        { name: { contains: query.search, mode: 'insensitive' } },
-        { sku: { contains: query.search, mode: 'insensitive' } },
-        { barcodes: { some: { value: query.search } } },
-      ] : undefined,
     };
+    const matches = await productSearchIds(this.db, query.search);
+    const searchPage = matches === null ? null : await productSearchPage(this.db, where, matches, query.page, query.limit);
+    if (searchPage) where.id = { in: searchPage.ids };
     const [products, total] = await this.db.$transaction([
       this.db.product.findMany({
         where,
         select: {
-          id: true, name: true, sku: true, brandId: true, categoryId: true, status: true,
+          id: true, name: true, sku: true, brandId: true, categoryId: true, status: true, brand: { select: { name: true } },
           barcodes: { select: { value: true } },
           images: { orderBy: { sortOrder: 'asc' }, select: { storageKey: true } },
           storeSettings: { where: { storeId }, select: { priceMinor: true, active: true } },
           stocks: { where: { storeId }, select: { quantity: true, reservedQuantity: true } },
         },
         orderBy: [{ name: 'asc' }, { id: 'asc' }],
-        skip: (query.page - 1) * query.limit, take: query.limit,
+        skip: searchPage ? 0 : (query.page - 1) * query.limit, take: query.limit,
       }),
       this.db.product.count({ where }),
     ]);
     return {
-      items: products.map(product => {
+      items: orderProductSearch(products, searchPage?.ids).map(product => {
         const settings = product.storeSettings[0];
         const stock = product.stocks[0];
         return {
-          id: product.id, name: product.name, sku: product.sku, brandId: product.brandId, categoryId: product.categoryId, status: product.status,
+          id: product.id, name: product.name, sku: product.sku, brandId: product.brandId, brandName: product.brand?.name ?? null, categoryId: product.categoryId, status: product.status,
           barcodes: product.barcodes, images: product.images,
           priceMinor: settings?.priceMinor ?? null,
           availableQuantity: Math.max(0, (stock?.quantity ?? 0) - (stock?.reservedQuantity ?? 0)),
           active: settings?.active ?? false,
         };
       }),
-      total, page: query.page, limit: query.limit,
+      total: searchPage?.total ?? total, page: query.page, limit: query.limit,
     };
   }
 
@@ -267,7 +265,7 @@ export class CatalogService {
     this.validateBarcodes(input.barcodes);
     const { barcodes, imageKeys, ...data } = input;
     try {
-      return await this.db.$transaction(async (tx) => {
+      const item = await this.db.$transaction(async (tx) => {
         const item = await tx.product.create({ data: {
           ...data,
           barcodes: { create: barcodes.map((value, index) => ({ value, primary: index === 0 })) },
@@ -276,6 +274,8 @@ export class CatalogService {
         await tx.auditLog.create({ data: { userId, action: 'PRODUCT_CREATED', entityType: 'Product', entityId: item.id, newValue: auditValue(item) } });
         return item;
       });
+      invalidateProductSearch(this.db);
+      return item;
     } catch (error) { return databaseError(error); }
   }
 
@@ -285,7 +285,7 @@ export class CatalogService {
     this.validateBarcodes(input.barcodes);
     const { barcodes, imageKeys, ...data } = input;
     try {
-      return await this.db.$transaction(async (tx) => {
+      const item = await this.db.$transaction(async (tx) => {
         if (barcodes) {
           await tx.productBarcode.deleteMany({ where: { productId: id } });
           if (barcodes.length) await tx.productBarcode.createMany({ data: barcodes.map((value, index) => ({ productId: id, value, primary: index === 0 })) });
@@ -298,6 +298,8 @@ export class CatalogService {
         await tx.auditLog.create({ data: { userId, action: 'PRODUCT_UPDATED', entityType: 'Product', entityId: id, oldValue: auditValue(old), newValue: auditValue(item) } });
         return item;
       });
+      invalidateProductSearch(this.db);
+      return item;
     } catch (error) { return databaseError(error); }
   }
 
@@ -308,6 +310,7 @@ export class CatalogService {
       this.db.productBarcode.updateMany({ where: { productId: id }, data: { deletedAt: new Date() } }),
       this.db.auditLog.create({ data: { userId, action: 'PRODUCT_DELETED', entityType: 'Product', entityId: id, oldValue: auditValue(old) } }),
     ]);
+    invalidateProductSearch(this.db);
     return { success: true };
   }
 

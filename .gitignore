@@ -19,5 +19,6 @@ tools/edge-*/
 tools/webview2-*/
 apps/pos/preview-*.png
 apps/web/preview-*.png
+apps/web/public/pos/
 tools/*.log
 backups/

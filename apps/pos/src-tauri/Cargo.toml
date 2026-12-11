@@ -1,6 +1,6 @@
 [package]
 name = "koreacrm-pos"
-version = "0.2.13"
+version = "0.2.14"
 description = "Korea CRM POS"
 edition = "2021"
 

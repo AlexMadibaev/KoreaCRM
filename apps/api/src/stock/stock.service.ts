@@ -3,6 +3,7 @@ import { BadRequestException, ConflictException, Injectable, NotFoundException }
 import { Prisma, StockMovementType } from '@prisma/client';
 import type { z } from 'zod';
 import { DatabaseService } from '../database.service';
+import { productSearchIds, productSearchJoin } from '../catalog/product-search';
 import type { AccessContext } from '../auth/policy';
 import { adjustmentSchema, movementListSchema, stockCountSchema, stockListSchema, writeOffDocumentSchema, writeOffSchema } from './stock.schemas';
 
@@ -68,17 +69,15 @@ export class StockService {
     const conditions: Prisma.Sql[] = [Prisma.sql`p."deletedAt" IS NULL`];
     if (query.brandId) conditions.push(Prisma.sql`p."brandId" = ${query.brandId}::uuid`);
     if (query.categoryId) conditions.push(Prisma.sql`p."categoryId" = ${query.categoryId}::uuid`);
-    if (query.search) {
-      const pattern = `%${query.search}%`;
-      conditions.push(Prisma.sql`(p."name" ILIKE ${pattern} OR p."sku" ILIKE ${pattern} OR EXISTS (SELECT 1 FROM "ProductBarcode" b WHERE b."productId" = p.id AND b."value" ILIKE ${pattern}))`);
-    }
+    const matches = await productSearchIds(this.db, query.search);
+    if (matches !== null && !matches.length) conditions.push(Prisma.sql`FALSE`);
     if (query.filter === 'negative') conditions.push(Prisma.sql`COALESCE(s.quantity, 0) < 0`);
     if (query.filter === 'zero') conditions.push(Prisma.sql`COALESCE(s.quantity, 0) = 0`);
     if (query.filter === 'low') conditions.push(Prisma.sql`COALESCE(s.quantity, 0) <= COALESCE(ps."minStock", 0)`);
-    const from = Prisma.sql`FROM "Product" p LEFT JOIN "Stock" s ON s."productId" = p.id AND s."storeId" = ${storeId}::uuid LEFT JOIN "StoreProductSettings" ps ON ps."productId" = p.id AND ps."storeId" = ${storeId}::uuid`;
+    const from = Prisma.sql`FROM "Product" p LEFT JOIN "Stock" s ON s."productId" = p.id AND s."storeId" = ${storeId}::uuid LEFT JOIN "StoreProductSettings" ps ON ps."productId" = p.id AND ps."storeId" = ${storeId}::uuid ${productSearchJoin(matches)}`;
     const where = Prisma.sql`WHERE ${Prisma.join(conditions, ' AND ')}`;
     const [items, counts] = await this.db.$transaction([
-      this.db.$queryRaw<StockRow[]>`SELECT p.id AS "productId", p.name, p.sku, COALESCE(s.quantity, 0) AS quantity, COALESCE(s."reservedQuantity", 0) AS "reservedQuantity", COALESCE(ps."minStock", 0) AS "minStock", COALESCE(s.quantity, 0) < 0 AS negative, COALESCE(s.quantity, 0) <= COALESCE(ps."minStock", 0) AS low ${from} ${where} ORDER BY p.name, p.id LIMIT ${query.limit} OFFSET ${(query.page - 1) * query.limit}`,
+      this.db.$queryRaw<StockRow[]>`SELECT p.id AS "productId", p.name, p.sku, COALESCE(s.quantity, 0) AS quantity, COALESCE(s."reservedQuantity", 0) AS "reservedQuantity", COALESCE(ps."minStock", 0) AS "minStock", COALESCE(s.quantity, 0) < 0 AS negative, COALESCE(s.quantity, 0) <= COALESCE(ps."minStock", 0) AS low ${from} ${where} ORDER BY ${matches?.length ? Prisma.sql`search_match.position,` : Prisma.empty} p.name, p.id LIMIT ${query.limit} OFFSET ${(query.page - 1) * query.limit}`,
       this.db.$queryRaw<Array<{ count: bigint }>>`SELECT COUNT(*) AS count ${from} ${where}`,
     ]);
     return { items, total: Number(counts[0]?.count ?? 0), page: query.page, limit: query.limit };

@@ -8,8 +8,8 @@
 body { min-width: 320px; }
 button, input, select { font: inherit; }
 button { transition: background .18s ease, border-color .18s ease, box-shadow .18s ease, transform .18s ease; }
-button:active:not(:disabled) { transform: translateY(1px); }
-button:focus-visible, input:focus-visible, select:focus-visible { outline: 3px solid #badbd0; outline-offset: 2px; }
+button:active:not(:disabled):not(:where(.cs *, .cs-overlay *, .cs-sheet *, .cs-pay *, .cs-pop-backdrop *)) { transform: translateY(1px); }
+button:focus-visible:not(:where(.cs *, .cs-overlay *, .cs-sheet *, .cs-pay *, .cs-pop-backdrop *)), input:focus-visible:not(:where(.cs *, .cs-overlay *, .cs-sheet *, .cs-pay *, .cs-pop-backdrop *)), select:focus-visible:not(:where(.cs *, .cs-overlay *, .cs-sheet *, .cs-pay *, .cs-pop-backdrop *)) { outline: 3px solid #badbd0; outline-offset: 2px; }
 button:disabled { opacity: .5; }
 
 .eyebrow { margin: 0 0 4px; color: #7b9690; font-size: 10px; font-weight: 800; letter-spacing: .19em; text-transform: uppercase; }
@@ -65,13 +65,13 @@ button:disabled { opacity: .5; }
 label { color: #5e706a; font-size: 12px; font-weight: 650; }
 input, select { min-height: 42px; margin-top: 8px; padding: 10px 12px; border: 1px solid #dce5df; border-radius: 10px; background: #fbfcfb; color: #20342e; font-size: 14px; outline: none; transition: border-color .18s ease, box-shadow .18s ease; }
 input::placeholder { color: #a4afa9; }
-input:hover, select:hover { border-color: #afc7b8; }
-input:focus, select:focus { border-color: #32846d; box-shadow: 0 0 0 3px #32846d1c; }
+input:hover:not(:where(.cs *, .cs-overlay *, .cs-sheet *, .cs-pay *, .cs-pop-backdrop *)), select:hover:not(:where(.cs *, .cs-overlay *, .cs-sheet *, .cs-pay *, .cs-pop-backdrop *)) { border-color: #afc7b8; }
+input:focus:not(:where(.cs *, .cs-overlay *, .cs-sheet *, .cs-pay *, .cs-pop-backdrop *)), select:focus:not(:where(.cs *, .cs-overlay *, .cs-sheet *, .cs-pay *, .cs-pop-backdrop *)) { border-color: #32846d; box-shadow: 0 0 0 3px #32846d1c; }
 .columns > .panel:first-child > label input { height: 52px; padding-left: 17px; font-size: 15px; }
 .muted { color: #8a9a92; font-size: 12px; }
 
 button { min-height: 38px; padding: 9px 14px; border: 1px solid #dce6df; border-radius: 9px; background: #fff; color: #294d40; font-size: 12px; font-weight: 700; }
-button:hover:not(:disabled) { border-color: #9abdae; background: #f1f8f3; }
+button:hover:not(:disabled):not(:where(.cs *, .cs-overlay *, .cs-sheet *, .cs-pay *, .cs-pop-backdrop *)) { border-color: #9abdae; background: #f1f8f3; }
 .primary { min-height: 48px; margin-top: 17px; border-color: #0b5c4e; border-radius: 10px; background: #0b5c4e; color: #fff; font-size: 14px; box-shadow: 0 7px 17px #0b5c4e24; }
 .primary:hover:not(:disabled) { border-color: #08705c; background: #08705c; }
 .quiet { min-height: 35px; padding: 6px 8px; background: transparent; border: 0; color: #788982; text-decoration: none; }

@@ -10,5 +10,6 @@ apps/api/uploads
 .pnpm-store
 .turbo
 backups
-tools
+tools/*
+!tools/build-web-pos.mjs
 *.tsbuildinfo

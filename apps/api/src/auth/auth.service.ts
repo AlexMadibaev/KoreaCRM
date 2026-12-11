@@ -6,6 +6,7 @@ import { verify } from 'argon2';
 import { DatabaseService } from '../database.service';
 import { canAccessStore, type AccessContext } from './policy';
 import { hashPosCode, validPosCode } from './pos-code';
+import { suggestedWebPosStore } from './web-pos-store';
 
 const refreshLifetimeMs = 30 * 24 * 60 * 60 * 1000;
 const userInclude = {
@@ -19,8 +20,66 @@ function tokenHash(token: string) {
 
 @Injectable()
 export class AuthService {
+  // Short, single-use handoff between two tabs. No password or long-lived token in URLs.
+  private readonly webPosLaunches = new Map<string, { userId: string; posDeviceId?: string; expiresAt: number }>();
   private readonly scanAttempts = new Map<string, { count: number; until: number }>();
   constructor(private readonly db: DatabaseService, private readonly jwt: JwtService) {}
+
+  async createWebPosLaunch(access: AccessContext) {
+    const current = await this.context(access.userId, access.posDeviceId);
+    if (!current.permissions.includes('sales.create')) throw new ForbiddenException('POS sales permission required');
+    const now = Date.now();
+    for (const [key, entry] of this.webPosLaunches) {
+      if (entry.expiresAt <= now) this.webPosLaunches.delete(key);
+    }
+    const previous = [...this.webPosLaunches].filter(([, entry]) => entry.userId === current.userId);
+    for (const [key] of previous.slice(0, Math.max(0, previous.length - 4))) this.webPosLaunches.delete(key);
+    const launchToken = randomBytes(32).toString('base64url');
+    this.webPosLaunches.set(tokenHash(launchToken), { userId: current.userId, posDeviceId: access.posDeviceId, expiresAt: now + 120_000 });
+    return { launchToken };
+  }
+
+  private async webPosAccess(launchToken: string, consume = false) {
+    const key = tokenHash(launchToken);
+    const entry = this.webPosLaunches.get(key);
+    if (!entry || entry.expiresAt <= Date.now()) {
+      this.webPosLaunches.delete(key);
+      throw new UnauthorizedException('Откройте веб-кассу заново из личного кабинета.');
+    }
+    if (consume) this.webPosLaunches.delete(key);
+    const access = await this.context(entry.userId, entry.posDeviceId);
+    if (!access.permissions.includes('sales.create')) throw new ForbiddenException('POS sales permission required');
+    return access;
+  }
+
+  async webPosContext(launchToken: string) {
+    const access = await this.webPosAccess(launchToken);
+    const available = await this.db.store.findMany({
+      where: { status: 'ACTIVE', deletedAt: null, id: access.allStores ? undefined : { in: access.storeIds } },
+      select: { id: true, code: true, name: true }, orderBy: { name: 'asc' },
+    });
+    const shifts = await this.db.cashShift.findMany({
+      where: { storeId: { in: available.map(store => store.id) }, status: 'OPEN', archivedAt: null },
+      select: { storeId: true, openedById: true },
+    });
+    const stores = available.map(store => ({ ...store,
+      hasOpenShift: shifts.some(shift => shift.storeId === store.id),
+      hasOwnOpenShift: shifts.some(shift => shift.storeId === store.id && shift.openedById === access.userId),
+    }));
+    return { stores, selectedStoreId: suggestedWebPosStore(stores, access.primaryStoreId) };
+  }
+
+  async startWebPosSession(launchToken: string, deviceId: string, storeId: string) {
+    if (!/^POS-WEB-[0-9a-f-]{36}$/i.test(deviceId)) throw new BadRequestException('Invalid web POS device');
+    const access = await this.webPosAccess(launchToken, true);
+    if (!canAccessStore(access, storeId)) throw new ForbiddenException('Employee is not assigned to this store');
+    const store = await this.db.store.findFirst({ where: { id: storeId, status: 'ACTIVE', deletedAt: null }, select: { code: true } });
+    if (!store) throw new ForbiddenException('Store is not active');
+    await this.preparePosLogin(access.userId, deviceId, store.code);
+    const tokens = await this.issue(access.userId, deviceId);
+    await this.db.auditLog.create({ data: { userId: access.userId, action: 'POS_CABINET_LOGIN', entityType: 'User', entityId: access.userId, deviceId } });
+    return tokens;
+  }
 
   async posStore(code: string, deviceId?: string) {
     const store = await this.db.store.findFirst({ where: { code: code.trim().toUpperCase(), status: 'ACTIVE', deletedAt: null }, select: { id: true, name: true, code: true } });

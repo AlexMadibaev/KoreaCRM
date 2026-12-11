@@ -7,6 +7,7 @@ import { AccessGuard, RequirePermission } from '../auth/guards';
 import { canAccessStore, hasPermission, type AccessContext } from '../auth/policy';
 import { DatabaseService } from '../database.service';
 import { parseInput } from '../finance/finance.schemas';
+import { productSearchIds, productSearchJoin } from './product-search';
 
 export const productsOverviewSchema = z.object({
   page: z.coerce.number().int().positive().default(1),
@@ -32,13 +33,14 @@ export class ProductsOverviewService {
     const priceStore = query.storeId ?? stores[0]?.id ?? null;
     const finance = hasPermission(access, 'finance.view') || hasPermission(access, 'purchases.view');
     const inventory = hasPermission(access, 'inventory.view');
-    const like = query.search ? `%${query.search}%` : null;
+    const matches = await productSearchIds(this.db, query.search);
+    const searchJoin = productSearchJoin(matches);
     const where = sql`WHERE p."deletedAt" IS NULL
       ${query.status ? sql`AND p.status::text = ${query.status}` : Prisma.empty}
       ${query.productId ? sql`AND p.id = ${query.productId}::uuid` : Prisma.empty}
       ${query.brandId ? sql`AND p."brandId" = ${query.brandId}::uuid` : Prisma.empty}
       ${query.categoryId ? sql`AND p."categoryId" = ${query.categoryId}::uuid` : Prisma.empty}
-      ${like ? sql`AND (p.name ILIKE ${like} OR p.sku ILIKE ${like} OR EXISTS (SELECT 1 FROM "ProductBarcode" b WHERE b."productId" = p.id AND b.value ILIKE ${like}))` : Prisma.empty}`;
+      ${matches !== null && !matches.length ? sql`AND FALSE` : Prisma.empty}`;
     const storeIds = stores.map(store => store.id);
     const rows = await this.db.$queryRaw<Record<string, unknown>[]>`
       SELECT p.id, p.name, p.sku, p.unit, p.country, p.status::text AS status, p."createdAt", br.name AS brand, c.name AS category,
@@ -50,12 +52,14 @@ export class ProductsOverviewService {
              ${storeIds.length ? sql`(SELECT json_object_agg(s."storeId", s.quantity) FROM "Stock" s WHERE s."productId" = p.id AND s."storeId" IN (${Prisma.join(storeIds.map(id => sql`${id}::uuid`))}))` : sql`NULL::json`} AS stock,
              COUNT(*) OVER () AS "__total"
       FROM "Product" p LEFT JOIN "Brand" br ON br.id = p."brandId" LEFT JOIN "Category" c ON c.id = p."categoryId"
+      ${searchJoin}
       LEFT JOIN "StoreProductSettings" sps ON sps."productId" = p.id AND sps."storeId" = ${priceStore}::uuid
       ${where}
-      ORDER BY p.name, p.id LIMIT ${query.limit} OFFSET ${(query.page - 1) * query.limit}`;
+      ORDER BY ${matches?.length ? sql`search_match.position,` : Prisma.empty} p.name, p.id LIMIT ${query.limit} OFFSET ${(query.page - 1) * query.limit}`;
+    const total = rows.length ? Number(rows[0]!.__total) : query.page > 1 ? Number((await this.db.$queryRaw<{ total: bigint }[]>`SELECT COUNT(*) AS total FROM "Product" p ${searchJoin} ${where}`)[0]?.total ?? 0) : 0;
     return {
       stores: inventory ? stores : [], priceStoreId: priceStore, canSeeCost: finance,
-      total: rows.length ? Number(rows[0]!.__total) : 0, page: query.page, limit: query.limit,
+      total, page: query.page, limit: query.limit,
       items: rows.map(row => {
         const price = row.priceMinor === null || row.priceMinor === undefined ? null : BigInt(String(row.priceMinor));
         const costRaw = row.costBasisMinor ?? row.purchasePriceMinor;

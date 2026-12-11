@@ -113,7 +113,7 @@ test('POS catalog returns image, store price and available stock together', asyn
   const result = await new CatalogService(db).posProducts('store-1', { page: 1, limit: 20 });
   assert.equal(settingsStore, 'store-1');
   assert.equal(stockStore, 'store-1');
-  assert.deepEqual(result.items[0], { id: 'product-1', name: 'Cream', sku: 'SKU-1', brandId: null, categoryId: null, status: 'ACTIVE', barcodes: [], images: [{ storageKey: 'photo.png' }], priceMinor: 129000, availableQuantity: 3, active: true });
+  assert.deepEqual(result.items[0], { id: 'product-1', name: 'Cream', sku: 'SKU-1', brandId: null, brandName: null, categoryId: null, status: 'ACTIVE', barcodes: [], images: [{ storageKey: 'photo.png' }], priceMinor: 129000, availableQuantity: 3, active: true });
 });
 
 test('POS catalog applies category selection including uncategorized items', async () => {

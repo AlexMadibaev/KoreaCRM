@@ -23,13 +23,20 @@ import { isLocalServerUrl, normalizeServerUrl } from './server-url';
 import { DebtsModal, JournalModal, ShiftsScreen } from './cloud-screens';
 import { printRows, receiptRows } from './print-layout';
 import { errorDetail, translateError } from './error-text';
-import { defaultParkedLabel, parkReceipt, readParked, writeParked, type ParkedReceipt } from './parked-receipts';
+import { parkReceipt, switchReceipt, orderedReceipts, maxParkedReceipts, readParked, writeParked, type ParkedReceipt } from './parked-receipts';
 import { ProductImage, type CatalogItem, type PosCatalogProduct } from './product-results';
 import { Icon, Kbd, LineEditor, ProductGrid, Sheet, defaultCardView, hasOverlay } from './cloud-ui';
 import { PaymentScreen, SaleSuccess, type GiftCardLookup, type PaymentPart } from './cloud-payment';
 import { CatalogModePopover, CustomerCreateModal, CustomerPickerModal, OpenShiftModal, PopoverMenu, QueueModal, ReceiptDiscountModal, ReturnReasonModal, SettingsPanel, useClock, type NewCustomer, type PosSettingsState } from './cloud-dialogs';
 import { categoryNotice as categoryNoticeFor, filterCachedProducts, posCatalogPath, type PosCategory } from './catalog-filters';
 import { readStoreConnection, requireMatchingStore, saveStoreConnection } from './store-connection';
+import { createSearchCatalog, searchProducts } from './product-search';
+import { desktopAutofocus, useMobileLayout } from './mobile-layout';
+import { CameraScanDialog } from './camera-scan-dialog';
+import { ReceiptTabs } from './receipt-tabs';
+import { useVisualViewport } from './visual-viewport';
+import { webPosDeviceId, type CabinetPosBoot } from './web-pos-launch';
+import { posStoreView } from './pos-store-label';
 
 const CameraCodeScanner = lazy(() => import('./camera-code-scanner').then(module => ({ default: module.CameraCodeScanner })));
 type Overlay = null | 'pay' | 'customer' | 'customerCreate' | 'queue' | 'discount' | 'openShift' | 'menu' | 'more' | 'catalogMode' | 'returnReason';
@@ -37,7 +44,7 @@ type Overlay = null | 'pay' | 'customer' | 'customerCreate' | 'queue' | 'discoun
 type Line = { product: Pick<PosProduct, 'id' | 'name' | 'sku' | 'brandId' | 'categoryId'>; imageKey?: string; quantity: number; available: number; priceMinor: number; discountMinor: string };
 type SaleRequest = { operationId: string; deviceId: string; cashShiftId?: string; customerId?: string; sellerId?: string; comment?: string; manualDiscount?: boolean; items: { productId: string; quantity: number; priceMinor: string; discountMinor: string }[]; payments: { paymentMethodId: string; amountMinor: string; reference?: string }[] };
 type PendingSale = { storeId: string; request: SaleRequest };
-const defaultApiUrl = import.meta.env.VITE_API_URL ?? '';
+const defaultApiUrl = import.meta.env.VITE_API_URL ?? (import.meta.env.VITE_MOBILE_POS === 'true' ? `${window.location.origin}/api` : '');
 const apiUrlKey = 'koreacrm-pos-api-url-v1';
 const pendingKey = 'koreacrm-pos-pending-sale-v1';
 const loyaltyKey = 'koreacrm-pos-loyalty-v1';
@@ -101,14 +108,22 @@ function ConflictSaleCard({ entry, methods, disabled, onRetry }: { entry: QueueE
   </article>;
 }
 
-export function App() {
-  const [deviceId] = useState(() => { const saved = localStorage.getItem(deviceKey); if (saved) return saved; const created = `POS-${crypto.randomUUID()}`; localStorage.setItem(deviceKey, created); return created; });
+export function App({ cabinetLaunch }: { cabinetLaunch?: CabinetPosBoot } = {}) {
+  const [deviceId] = useState(() => {
+    if (cabinetLaunch) return cabinetLaunch.deviceId;
+    const server = localStorage.getItem(apiUrlKey) ?? defaultApiUrl;
+    const connected = readStoreConnection(localStorage, server);
+    if (import.meta.env.VITE_MOBILE_POS === 'true' && connected) return webPosDeviceId(localStorage, server, connected.id, () => crypto.randomUUID());
+    const saved = localStorage.getItem(deviceKey);
+    if (saved) return saved;
+    const created = `POS-${crypto.randomUUID()}`; localStorage.setItem(deviceKey, created); return created;
+  });
   const [apiUrl, setApiUrl] = useState(() => {
-    const saved = localStorage.getItem(apiUrlKey) ?? defaultApiUrl;
+    const saved = cabinetLaunch?.apiUrl ?? localStorage.getItem(apiUrlKey) ?? defaultApiUrl;
     try { return normalizeServerUrl(saved); } catch { return saved; }
   });
   const [connectionOpen, setConnectionOpen] = useState(() => !localStorage.getItem(apiUrlKey));
-  const [storeConnection, setStoreConnection] = useState<PosStore | null>(() => readStoreConnection(localStorage, localStorage.getItem(apiUrlKey) ?? defaultApiUrl));
+  const [storeConnection, setStoreConnection] = useState<PosStore | null>(() => cabinetLaunch?.store ?? readStoreConnection(localStorage, localStorage.getItem(apiUrlKey) ?? defaultApiUrl));
   const [storeCode, setStoreCode] = useState('');
   const [setupRequested, setSetupRequested] = useState(false);
   const [showSignup, setShowSignup] = useState(false);
@@ -118,8 +133,10 @@ export function App() {
     return baseUrl;
   }, [apiUrl]);
   const [sessionNumber, setSessionNumber] = useState(0);
-  const client = useMemo(() => createApiClient(clientBaseUrl, deviceId), [clientBaseUrl, deviceId, sessionNumber]);
-  useEffect(() => { const saved = readStoreConnection(localStorage, clientBaseUrl); setStoreConnection(saved); setStoreCode(saved?.code ?? ''); }, [clientBaseUrl]);
+  const client = useMemo(() => cabinetLaunch && sessionNumber === 0 && clientBaseUrl === cabinetLaunch.apiUrl ? cabinetLaunch.client : createApiClient(clientBaseUrl, deviceId), [clientBaseUrl, deviceId, sessionNumber, cabinetLaunch]);
+  useEffect(() => { const saved = cabinetLaunch && sessionNumber === 0 && clientBaseUrl === cabinetLaunch.apiUrl ? cabinetLaunch.store : readStoreConnection(localStorage, clientBaseUrl); setStoreConnection(saved); setStoreCode(saved?.code ?? ''); }, [clientBaseUrl, cabinetLaunch, sessionNumber]);
+  const [cabinetConnecting, setCabinetConnecting] = useState(Boolean(cabinetLaunch));
+  const cabinetSignIn = useRef<Promise<void> | null>(null);
   const [registrationRequested, setRegistrationRequested] = useState(false);
   const [registerNonce, setRegisterNonce] = useState(0);
   const [deviceError, setDeviceError] = useState('');
@@ -136,6 +153,13 @@ export function App() {
   const [overlay, setOverlay] = useState<Overlay>(null), [payOpen, setPayOpen] = useState(false);
   const [sheet, setSheet] = useState<null | 'history' | 'shift' | 'debts' | 'sync' | 'settings'>(null);
   const [receiptScreen, setReceiptScreen] = useState<'sale' | 'history'>('sale');
+  const [journalOpen, setJournalOpen] = useState(false);
+  const mobile = useMobileLayout();
+  const mobileSession = mobile || import.meta.env.VITE_MOBILE_POS === 'true';
+  useVisualViewport();
+  const [mobileView, setMobileView] = useState<'catalog' | 'receipt'>('catalog');
+  const [productCamera, setProductCamera] = useState(false);
+  const [activeReceipt, setActiveReceipt] = useState<{ id: string; label: string }>(() => ({ id: crypto.randomUUID(), label: 'Чек 1' }));
   const [networkOnline, setNetworkOnline] = useState(() => navigator.onLine);
   const offlineNetwork = !networkOnline && !isLocalServerUrl(apiUrl);
   const [serverReachable, setServerReachable] = useState(true);
@@ -156,7 +180,8 @@ export function App() {
   const [receipt, setReceipt] = useState<PosSale | null>(null), [pending, setPending] = useState<PendingSale | null>(() => { try { const saved = localStorage.getItem(pendingKey); return saved ? JSON.parse(saved) as PendingSale : null; } catch { return null; } });
   const [error, setError] = useState(''), [busy, setBusy] = useState(false), [printerHost, setPrinterHost] = useState(() => localStorage.getItem('koreacrm-pos-printer-host') ?? '');
   const searchRef = useRef<HTMLInputElement>(null), scanRef = useRef<HTMLInputElement>(null);
-  useEffect(() => { if (!signedIn && loginMode === 'scan') scanRef.current?.focus(); }, [signedIn, loginMode]);
+  function focusSearch() { if (!mobile) searchRef.current?.focus(); }
+  useEffect(() => { if (!signedIn && loginMode === 'scan' && desktopAutofocus()) scanRef.current?.focus(); }, [signedIn, loginMode]);
   const can = (permission: string) => permissions.includes(permission);
   const [lineEditId, setLineEditId] = useState(''), [receiptDiscount, setReceiptDiscount] = useState(0n);
   const [catalogMode, setCatalogMode] = useState<'products' | 'categories'>('products'), [returnMode, setReturnMode] = useState(false);
@@ -174,18 +199,19 @@ export function App() {
   const selectedCustomer = customers.find(customer => customer.id === customerId);
   const managerSession = can('settings.edit') || can('finance.view') || can('sales.return_no_receipt');
   const draftKey = userId && storeId ? `koreacrm-pos-idle-draft-v1:${JSON.stringify([clientBaseUrl, deviceId, storeId, userId])}` : '';
-  type IdleDraft = { lines: Line[]; customer: PosCustomer | null; discount: string; returnMode: boolean };
+  type IdleDraft = { lines: Line[]; customer: PosCustomer | null; discount: string; returnMode: boolean; activeReceipt?: { id: string; label: string } };
   const idleDrafts = useRef(new Map<string, IdleDraft>());
   const canRestoreReturn = can('sales.return_no_receipt');
   useEffect(() => {
     if (!signedIn || !deviceReady || !draftKey) return;
     try {
       const draft = idleDrafts.current.get(draftKey) ?? JSON.parse(localStorage.getItem(draftKey) ?? 'null') as IdleDraft | null;
-      if (!draft?.lines.length || (draft.returnMode && !canRestoreReturn)) return;
+      if (!draft || !Array.isArray(draft.lines) || (draft.returnMode && !canRestoreReturn)) return;
       const discount = BigInt(draft.discount);
       setCart(draft.lines);
       setReceiptDiscount(discount);
       setReturnMode(draft.returnMode);
+      if (draft.activeReceipt) setActiveReceipt(draft.activeReceipt);
       if (draft.customer) {
         const customer = draft.customer;
         setCustomers(current => [customer, ...current.filter(value => value.id !== customer.id)]);
@@ -195,6 +221,17 @@ export function App() {
       localStorage.removeItem(draftKey);
     } catch { /* A malformed saved draft must not prevent signing in. */ }
   }, [signedIn, deviceReady, draftKey, canRestoreReturn]);
+  useEffect(() => {
+    if (!signedIn || !deviceReady || !draftKey || pending) return;
+    const save = () => {
+      try {
+        localStorage.setItem(draftKey, JSON.stringify({ lines: cart, customer: selectedCustomer ?? null, discount: receiptDiscount.toString(), returnMode, activeReceipt }));
+      } catch { setError('Не удалось сохранить текущий чек на компьютере. Не закрывайте кассу до завершения продажи.'); }
+    };
+    const timer = window.setTimeout(save, 250);
+    window.addEventListener('beforeunload', save);
+    return () => { window.clearTimeout(timer); window.removeEventListener('beforeunload', save); };
+  }, [signedIn, deviceReady, draftKey, pending, cart, selectedCustomer, receiptDiscount, returnMode, activeReceipt]);
   const cartSubtotal = cart.reduce((sum, line) => sum + BigInt(line.priceMinor) * BigInt(line.quantity), 0n);
   // A manual discount (on a line or on the whole receipt) replaces every automatic discount on the receipt.
   // Stores not yet on the new rules keep the previous behaviour: everyone may add a manual discount on top.
@@ -217,34 +254,79 @@ export function App() {
   const discountOverLimit = !can('sales.discount.unlimited') && cartSubtotal > 0n && manualDiscountMinor * 10000n > cartSubtotal * discountBasisPoints(discountLimitPercent);
   const [parked, setParked] = useState<ParkedReceipt<Line, PosCustomer>[]>([]);
   useEffect(() => { setParked(storeId && deviceId ? readParked<Line, PosCustomer>(localStorage, storeId, deviceId) : []); }, [storeId, deviceId]);
-  const saveParked = (next: ParkedReceipt<Line, PosCustomer>[]) => { setParked(next); writeParked(localStorage, storeId, deviceId, next); };
+  const saveParked = (next: ParkedReceipt<Line, PosCustomer>[]) => { setParked(next); if (!writeParked(localStorage, storeId, deviceId, next)) setError('Не удалось сохранить вкладки на компьютере. Не закрывайте кассу до завершения этих чеков.'); };
   // Short confirmations disappear on their own so they do not follow the cashier to other screens.
   function flashNotice(text: string) { setQueueNotice(text); window.setTimeout(() => setQueueNotice(current => current === text ? '' : current), 4000); }
   function parkCurrent() {
     if (!cart.length || pending) return;
     const customer = customers.find(value => value.id === customerId) ?? null;
-    try { saveParked(parkReceipt(parked, { label: defaultParkedLabel(parked.length, customer ? `${customer.firstName} ${customer.lastName ?? ''}`.trim() : null), lines: cart, customer })); }
+    try { saveParked(parkReceipt(parked, { label: activeReceipt.label, lines: cart, customer, discount: receiptDiscount.toString(), returnMode }, new Date(), activeReceipt.id)); }
     catch (caught) { setError(message(caught)); return; }
     setCart([]); setCustomerId(''); setStockNotice(''); setReceiptDiscount(0n); flashNotice('Чек отложен. Он в «Очереди чеков».');
-    window.setTimeout(() => searchRef.current?.focus(), 0);
+    setActiveReceipt({ id: crypto.randomUUID(), label: nextReceiptLabel() }); setReturnMode(false);
+    window.setTimeout(() => focusSearch(), 0);
   }
   function restoreParked(receipt: ParkedReceipt<Line, PosCustomer>) {
-    if (cart.length) { setError('В чеке есть товары. Оформите или отложите текущий чек, потом откройте отложенный.'); return; }
+    if (pending || busy || payOpen) return;
+    if (receipt.returnMode && !canRestoreReturn) { setError('Нет права на возврат без чека.'); return; }
+    const { remaining } = switchReceipt(parked, receipt.id, { ...activeReceipt, createdAt: new Date().toISOString(), lines: cart, customer: selectedCustomer ?? null, discount: receiptDiscount.toString(), returnMode });
     if (receipt.customer) setCustomers(current => current.some(value => value.id === receipt.customer!.id) ? current : [receipt.customer!, ...current]);
     setCart(receipt.lines); setCustomerId(receipt.customer?.id ?? '');
-    saveParked(parked.filter(value => value.id !== receipt.id));
-    flashNotice('Отложенный чек открыт. Проверьте цены и остатки перед оплатой.');
+    setActiveReceipt({ id: receipt.id, label: receipt.label });
+    setReceiptDiscount(BigInt(receipt.discount ?? '0')); setReturnMode(receipt.returnMode ?? false);
+    setSearch(''); setCatalogPage(1); setStockNotice(''); setLineEditId(''); setError('');
+    saveParked(remaining);
+  }
+  function nextReceiptLabel() {
+    const numbers = [activeReceipt.label, ...parked.map(value => value.label)].map(label => Number(/^Чек (\d+)/.exec(label)?.[1] ?? 0));
+    return `Чек ${Math.max(...numbers) + 1}`;
+  }
+  function newReceipt() {
+    if (pending || busy || payOpen) return;
+    {
+      try { saveParked(parkReceipt(parked, { label: activeReceipt.label, lines: cart, customer: selectedCustomer ?? null, discount: receiptDiscount.toString(), returnMode }, new Date(), activeReceipt.id)); }
+      catch (caught) { setError(message(caught)); return; }
+    }
+    setActiveReceipt({ id: crypto.randomUUID(), label: nextReceiptLabel() });
+    setCart([]); setCustomerId(''); setReceiptDiscount(0n); setReturnMode(false); setSearch(''); setCatalogPage(1); setStockNotice(''); setError('');
+    window.setTimeout(() => focusSearch(), 0);
   }
   const cartQuantities = Object.fromEntries(cart.map(line => [line.product.id, line.quantity]));
   const projectedShift = shift ? projectShiftCash(shift.expectedCashMinor, shift.id, methods.filter(method => method.kind === 'CASH').map(method => method.id), queueEntries) : null;
+
+  function activateReceipt(receipt: ParkedReceipt<Line, PosCustomer>) {
+    if (receipt.customer) setCustomers(current => current.some(value => value.id === receipt.customer!.id) ? current : [receipt.customer!, ...current]);
+    setActiveReceipt({ id: receipt.id, label: receipt.label });
+    setCart(receipt.lines); setCustomerId(receipt.customer?.id ?? '');
+    setReceiptDiscount(BigInt(receipt.discount ?? '0')); setReturnMode(receipt.returnMode ?? false);
+    setLineEditId(''); setStockNotice(''); setSearch(''); setCatalogPage(1);
+  }
+  function finishReceipt() {
+    const next = orderedReceipts(parked).find(value => !value.returnMode || canRestoreReturn);
+    if (next) {
+      saveParked(parked.filter(value => value.id !== next.id));
+      activateReceipt(next);
+    } else {
+      setActiveReceipt({ id: crypto.randomUUID(), label: nextReceiptLabel() });
+      setCart([]); setCustomerId(''); setReceiptDiscount(0n); setReturnMode(false); setLineEditId('');
+    }
+  }
+  function closeReceipt(id: string) {
+    if (busy || pending || payOpen || success) return;
+    const closing = id === activeReceipt.id ? { ...activeReceipt, lines: cart, customer: selectedCustomer } : parked.find(value => value.id === id);
+    if (!closing) return;
+    if (closing.lines.length && !window.confirm(`Закрыть «${closing.label}» и удалить из него товары? Остальные чеки сохранятся.`)) return;
+    if (id === activeReceipt.id) finishReceipt();
+    else saveParked(parked.filter(value => value.id !== id));
+  }
 
   async function connectStore(event: FormEvent) {
     event.preventDefault(); setBusy(true); setError('');
     try {
       if (offlineNetwork) throw new Error('Для первой настройки кассы нужно подключение к интернету.');
       const normalized = normalizeServerUrl(apiUrl);
-      const store = await client.resolvePosStore(storeCode.trim());
-      if (pending && pending.storeId !== store.id) throw new Error('Сначала отправьте незавершённую продажу прежней точки.');
+      const store = posStoreView(await client.resolvePosStore(storeCode.trim()));
+      if (pending && pending.storeId !== store.id) throw new Error('Сначала отправьте незавершённую продажу прежнего магазина.');
       saveStoreConnection(localStorage, normalized, store);
       localStorage.setItem(apiUrlKey, normalized);
       setApiUrl(normalized); setStoreConnection(store); setStoreCode(store.code); setSetupRequested(false); setConnectionOpen(false);
@@ -263,16 +345,17 @@ export function App() {
     } catch (failure) { setCacheError(`Не удалось обновить локальные права: ${message(failure)}`); }
   }
 
-  async function finishOnlineSignIn(identityLogin: string, normalizedApiUrl: string, offlineCredential?: { mode: 'password' | 'scan'; value: string }) {
+  const finishOnlineSignIn = useCallback(async (identityLogin: string, normalizedApiUrl: string, offlineCredential?: { mode: 'password' | 'scan'; value: string }) => {
       setServerReachable(true); localStorage.setItem(apiUrlKey, normalizedApiUrl); setApiUrl(normalizedApiUrl);
       const [me, available, paymentMethods, loyaltySettings] = await Promise.all([client.get<{ userId: string; name: string; login: string; primaryStoreId: string | null; permissions: string[] }>('/auth/me'), client.get<PosStore[]>('/stores'), client.get<PosPaymentMethod[]>('/sale-payment-methods?giftCards=1'), client.get<LoyaltySettings>('/loyalty/settings')]);
       setLoyalty(loyaltySettings); localStorage.setItem(`${loyaltyKey}:${normalizedApiUrl}`, JSON.stringify(loyaltySettings));
       if (!me.permissions.includes('sales.create')) throw new Error('Нет права оформлять продажи');
       const active = paymentMethods.filter(method => method.active && (method.kind !== 'BONUS' || loyaltySettings.mode === 'BONUS' && !hasDesktopCache()) && (method.kind !== 'CASH' || me.permissions.includes('finance.cash_view')));
       if (!active.length || !available.length) throw new Error('Нет доступного магазина или способа оплаты');
-      const chosen = available.find(store => store.id === storeConnection?.id);
+      const matched = available.find(store => store.id === storeConnection?.id);
+      const chosen = matched && posStoreView(matched);
       if (!chosen) throw new Error('Вы не назначены в магазин этой кассы. Обратитесь к администратору.');
-      if (pending && pending.storeId !== chosen.id) throw new Error('Сначала отправьте незавершённую продажу прежней точки. Обратитесь к администратору.');
+      if (pending && pending.storeId !== chosen.id) throw new Error('Сначала отправьте незавершённую продажу прежнего магазина. Обратитесь к администратору.');
       // The till connects to the chosen store on its own; the cashier never has to press a button for it.
       setRegistrationRequested(true);
       if (hasDesktopCache() && offlineCredential) {
@@ -286,7 +369,14 @@ export function App() {
       setLogin(me.login || identityLogin); setCashierName(me.name || me.login || identityLogin);
       setUserId(me.userId); setPermissions(me.permissions); setStores([chosen]); setMethods(active); setStoreId(chosen.id);
       setPassword(''); setScanCode(''); setOfflineSignedIn(false); setSignedIn(true);
-  }
+  }, [client, storeConnection, deviceId, pending]);
+  useEffect(() => {
+    if (!cabinetLaunch) return;
+    let active = true;
+    cabinetSignIn.current ??= finishOnlineSignIn('', cabinetLaunch.apiUrl);
+    void cabinetSignIn.current.catch(caught => { if (active) setError(message(caught)); }).finally(() => { if (active) setCabinetConnecting(false); });
+    return () => { active = false; };
+  }, [cabinetLaunch, finishOnlineSignIn]);
   async function finishOfflineSignIn(saved: OfflineSession, credential: string, mode: 'password' | 'scan', normalizedApiUrl: string) {
     requireMatchingStore(storeConnection, saved.storeId);
     const status = await readCatalogCacheStatus(saved.userId, saved.storeId);
@@ -309,7 +399,7 @@ export function App() {
   async function signIn(event: FormEvent) {
     event.preventDefault(); setBusy(true); setError('');
     try {
-      if (!storeConnection) throw new Error('Сначала введите код торговой точки.');
+      if (!storeConnection) throw new Error('Сначала введите код магазина.');
       const normalizedApiUrl = normalizeServerUrl(apiUrl);
       if (offlineNetwork) throw new TypeError('No internet connection');
       await client.login(login, password, storeConnection?.code);
@@ -333,7 +423,7 @@ export function App() {
     setBusy(true); setError('');
     try {
       if (!/^(?:KCRM1:[A-Za-z0-9_-]{43}|[0-9]{13})$/.test(code)) throw new Error('Сканируйте QR-код или штрихкод кассира.');
-      if (!storeConnection) throw new Error('Сначала введите код торговой точки.');
+      if (!storeConnection) throw new Error('Сначала введите код магазина.');
       const normalizedApiUrl = normalizeServerUrl(apiUrl);
       if (offlineNetwork) throw new TypeError('No internet connection');
       const identityLogin = await client.loginWithPosCode(code.trim(), storeConnection?.code);
@@ -364,6 +454,8 @@ export function App() {
     setSignedIn(false);
     setOverlay(null);
     setSheet(null);
+    setJournalOpen(false);
+    setProductCamera(false);
     setPayOpen(false);
     setSuccess(null);
     setReturnMode(false);
@@ -397,8 +489,8 @@ export function App() {
 
   function signOutWhenIdle() {
     if (busy) return;
-    if (draftKey && cart.length && !pending) {
-      const draft = { lines: cart, customer: selectedCustomer ?? null, discount: receiptDiscount.toString(), returnMode };
+    if (draftKey && !pending) {
+      const draft = { lines: cart, customer: selectedCustomer ?? null, discount: receiptDiscount.toString(), returnMode, activeReceipt };
       try { localStorage.setItem(draftKey, JSON.stringify(draft)); }
       catch { idleDrafts.current.set(draftKey, draft); }
     }
@@ -571,13 +663,21 @@ export function App() {
     });
     return () => { active = false; };
   }, [signedIn, storeId, client, offlineSignedIn, offlineNetwork, catalogRefreshToken]);
+  const searchCatalog = useMemo(() => createSearchCatalog<PosCatalogProduct>(
+    page => client.get<PosPage<PosCatalogProduct>>(posCatalogPath(storeId, '', 'all', page, 100)),
+    () => readCatalogRevision(client, storeId),
+  // Refreshing the on-disk catalog also invalidates the online search index.
+  ), [client, storeId, catalogRefreshToken]);
+  useEffect(() => {
+    if (signedIn && storeId && !offlineSignedIn && !offlineNetwork) void searchCatalog().catch(() => { /* The visible search reports errors and retries. */ });
+  }, [signedIn, storeId, offlineSignedIn, offlineNetwork, searchCatalog]);
   useEffect(() => {
     if (!signedIn || !storeId) { setProducts([]); setCatalogTotal(0); return; }
     let active = true;
     const query = search.trim();
     if (catalogPage === 1) { setProducts([]); setCatalogTotal(0); }
     setCatalogLoading(true);
-    const timer = window.setTimeout(() => { (offlineSignedIn || offlineNetwork ? Promise.reject(new TypeError('Offline session')) : client.get<PosPage<PosCatalogProduct>>(posCatalogPath(storeId, query, categoryId, catalogPage))).then(page => { if (active) { setProducts(previous => catalogPage === 1 ? page.items : [...previous, ...page.items.filter(item => !previous.some(existing => existing.id === item.id))]); setCatalogTotal(page.total); setServerReachable(true); } }).catch(async caught => {
+    const timer = window.setTimeout(() => { (offlineSignedIn || offlineNetwork ? Promise.reject(new TypeError('Offline session')) : (query ? searchCatalog().then(rows => { const matches = searchProducts(rows.filter(product => categoryId === 'all' || (categoryId === 'uncategorized' ? product.categoryId === null : product.categoryId === categoryId)), query); return { items: matches.slice((catalogPage - 1) * 24, catalogPage * 24), total: matches.length }; }) : client.get<PosPage<PosCatalogProduct>>(posCatalogPath(storeId, '', categoryId, catalogPage)))).then(page => { if (active) { setProducts(previous => catalogPage === 1 ? page.items : [...previous, ...page.items.filter(item => !previous.some(existing => existing.id === item.id))]); setCatalogTotal(page.total); setServerReachable(true); } }).catch(async caught => {
       if (!active) return;
       if (hasDesktopCache() && userId && storeId && connectionFailed(caught)) {
         try {
@@ -585,9 +685,9 @@ export function App() {
           if (active) { const matches = filterCachedProducts(cached, query, categoryId); setProducts(matches.slice(0, catalogPage * 24)); setCatalogTotal(matches.length); setServerReachable(false); setQueueNotice('Нет связи. Показаны товары, сохранённые на кассе.'); }
         } catch (cacheFailure) { if (active) setError(message(cacheFailure)); }
       } else setError(message(caught));
-    }).finally(() => { if (active) setCatalogLoading(false); }); }, query ? 200 : 0);
+    }).finally(() => { if (active) setCatalogLoading(false); }); }, query ? 80 : 0);
     return () => { active = false; window.clearTimeout(timer); };
-  }, [signedIn, search, categoryId, catalogPage, client, userId, storeId, offlineSignedIn, offlineNetwork, catalogRefreshToken]);
+  }, [signedIn, search, categoryId, catalogPage, client, userId, storeId, offlineSignedIn, offlineNetwork, catalogRefreshToken, searchCatalog]);
   useEffect(() => {
     if (!signedIn || !can('customers.view') || !customerSearch.trim()) return;
     if (offlineSignedIn || offlineNetwork) {
@@ -607,24 +707,25 @@ export function App() {
   const scanCodeRef = useRef<(code: string) => void>(() => undefined);
   useEffect(() => {
     scanCodeRef.current = code => {
-      if (!signedIn || busy || pending || hasOverlay() || sheet || payOpen || success) return;
+      if (!signedIn || !shift || !deviceReady || !can('sales.create') || productCamera || busy || pending || hasOverlay() || sheet || payOpen || success) return;
       setSearch('');
       void scanProduct(code);
     };
   });
-  const update = usePosUpdate(busy || cameraOpen || (signedIn && (cart.length > 0 || Boolean(pending || overlay || (sheet && sheet !== 'settings') || payOpen || receipt))));
+  const update = usePosUpdate(busy || cameraOpen || productCamera || (signedIn && (cart.length > 0 || Boolean(pending || overlay || (sheet && sheet !== 'settings') || payOpen || receipt))));
   const [installedVersion, setInstalledVersion] = useState(appVersion);
   useEffect(() => {
     if (hasDesktopCache()) void getVersion().then(setInstalledVersion).catch(() => {});
   }, []);
-  const idle = usePosIdle(signedIn && managerSession && !busy && !update.installing, settings.idleSeconds, signOutWhenIdle);
-  const idleWarning = idle.remaining !== null;
+  const idle = usePosIdle(!mobileSession && signedIn && managerSession && !busy && !productCamera && !payOpen && !update.installing, settings.idleSeconds, signOutWhenIdle);
+  const idleWarning = !mobileSession && idle.remaining !== null;
 
   useEffect(() => {
     if (!signedIn || update.installing || idleWarning) return;
     let timer: ReturnType<typeof setTimeout> | undefined;
     const handler = (event: globalThis.KeyboardEvent) => {
       const target = event.target as HTMLElement | null;
+      if (productCamera || hasOverlay() || target?.closest('.cs-journal-window')) { scannerRef.current.reset(); return; }
       const editing = target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement || target instanceof HTMLSelectElement || target?.isContentEditable;
       if (event.ctrlKey || event.altKey || event.metaKey || (editing && target !== searchRef.current)) {
         scannerRef.current.reset(); return;
@@ -643,18 +744,20 @@ export function App() {
     };
     window.addEventListener('keydown', handler, true);
     return () => { clearTimeout(timer); scannerRef.current.reset(); window.removeEventListener('keydown', handler, true); };
-  }, [signedIn, update.installing, idleWarning]);
+  }, [signedIn, update.installing, idleWarning, productCamera]);
   useEffect(() => {
     keysRef.current = event => {
       if (event.ctrlKey && (event.key.toLowerCase() === 'q' || event.key.toLowerCase() === 'й')) { event.preventDefault(); requestSignOut(); return; }
-      if (hasOverlay() || sheet || payOpen || success) return;
+      if (hasOverlay() || sheet || payOpen || success || (event.target instanceof Element && event.target.closest('.cs-journal-window'))) return;
       const target = event.target as HTMLElement | null;
       const typing = target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement || target instanceof HTMLSelectElement;
       const key = event.key.toLowerCase();
+      if (event.key === 'F9' && can('sales.view')) { event.preventDefault(); setJournalOpen(value => !value); return; }
+      if (event.key === 'F6') { event.preventDefault(); newReceipt(); return; }
       if (event.key === 'F8') { event.preventDefault(); parkCurrent(); return; }
       if (event.key === 'Escape') { if (search) { setSearch(''); setCatalogPage(1); } (target as HTMLElement | null)?.blur?.(); return; }
-      if (typing) return;
-      if (key === 'f' || key === 'а') { event.preventDefault(); searchRef.current?.focus(); }
+      if (typing || target?.closest('button, a, summary, [role=button], [role=radio], [role=tab]')) return;
+      if (key === 'f' || key === 'а') { event.preventDefault(); focusSearch(); }
       else if ((key === 'c' || key === 'с') && shift) { event.preventDefault(); setOverlay('customer'); }
       else if (event.key === 'Enter' && cart.length) { event.preventDefault(); openPayment(); }
       else if ((event.key === '+' || event.key === '-') && cart.length) { event.preventDefault(); const line = cart.at(-1)!; const next = line.quantity + (event.key === '+' ? 1 : -1); if (next <= 0) setCart(current => current.slice(0, -1)); else changeQuantity(line, String(next)); }
@@ -665,11 +768,11 @@ export function App() {
     const handler = (event: globalThis.KeyboardEvent) => keysRef.current(event);
     window.addEventListener('keydown', handler);
     return () => window.removeEventListener('keydown', handler);
-  }, [signedIn, update.installing, idleWarning]);
+  }, [signedIn, update.installing, idleWarning, productCamera]);
 
   async function addProduct(product: CatalogItem | PosProduct) {
     const existing = cart.find(line => line.product.id === product.id);
-    if (existing) { setStockNotice(''); setCart(current => current.map(line => line.product.id === product.id ? { ...line, quantity: Math.min(100000, line.quantity + 1) } : line)); searchRef.current?.focus(); return; }
+    if (existing) { setStockNotice(''); setCart(current => current.map(line => line.product.id === product.id ? { ...line, quantity: Math.min(100000, line.quantity + 1) } : line)); focusSearch(); return; }
     setBusy(true); setError('');
     try {
       let available: number, priceMinor: number;
@@ -686,7 +789,7 @@ export function App() {
         available = cached.availableQuantity; priceMinor = cached.priceMinor; setServerReachable(false);
         setQueueNotice('Нет связи. Цена и остаток взяты из сохранённых данных.');
       }
-      setStockNotice(''); setCart(current => [...current, { product, imageKey: 'images' in product ? product.images[0]?.storageKey : 'imageKey' in product ? product.imageKey ?? undefined : undefined, quantity: 1, available, priceMinor, discountMinor: '0' }]); searchRef.current?.focus();
+      setStockNotice(''); setCart(current => [...current, { product, imageKey: 'images' in product ? product.images[0]?.storageKey : 'imageKey' in product ? product.imageKey ?? undefined : undefined, quantity: 1, available, priceMinor, discountMinor: '0' }]); focusSearch();
     } catch (caught) { setError(message(caught)); }
     finally { setBusy(false); }
   }
@@ -762,8 +865,8 @@ export function App() {
   }
   function requestSignOut() {
     if (busy || pending) return;
-    if (cart.length && !window.confirm('В чеке есть товары. Выйти из кассы? Чек не сохранится — его можно отложить через меню «⋮».')) return;
-    signOut();
+    if (cart.length && !window.confirm('Выйти из кассы? Текущий чек сохранится для следующего входа.')) return;
+    signOutWhenIdle();
   }
   async function printSale(sale: PosSale) {
     // Without a network printer the receipt goes to the Windows print dialog (USB printers such as POS-80C).
@@ -787,7 +890,7 @@ export function App() {
     if (buyer?.discountPercent !== undefined) setCustomers(current =>
       [buyer, ...current.filter(customer => customer.id !== buyer.id)],
     );
-    localStorage.removeItem(pendingKey); setPending(null); setReceipt(sale); setReceiptScreen('sale'); setCart([]); setCustomerId(''); setReceiptDiscount(0n);
+    localStorage.removeItem(pendingKey); setPending(null); setReceipt(sale); setReceiptScreen('sale');
     setSalesRevision(value => value + 1);
     if (payload.request.payments.some(part => methods.find(method => method.id === part.paymentMethodId)?.kind === 'BONUS')) {
       try { const updated = await client.get<PosPage<PosCustomer>>('/customers?limit=100'); setCustomers(updated.items); }
@@ -802,6 +905,7 @@ export function App() {
         setQueueNotice(`Чек принят, но данные смены не обновились: ${message(caught)}`);
       }
     }
+    finishReceipt();
     return sale;
   }
   function clearRejectedAttempt(caught: unknown) { if (caught instanceof ApiError && caught.status >= 400 && caught.status < 500 && caught.status !== 401 && caught.status !== 403) { localStorage.removeItem(pendingKey); setPending(null); } }
@@ -817,7 +921,7 @@ export function App() {
       const cash = rows.some(row => row.kind === 'CASH');
       validatePayments(rows, totals.total, customerId || null, cash ? shift?.id ?? null : null, selectedCustomer?.bonusBalanceMinor ?? '0');
       const request: SaleRequest = { operationId: crypto.randomUUID(), deviceId, ...(shift ? { cashShiftId: shift.id } : {}), ...(customerId ? { customerId } : {}), ...(comment ? { comment } : {}), items: cart.map((line, index) => ({ productId: line.product.id, quantity: line.quantity, priceMinor: String(line.priceMinor), discountMinor: totals.lines[index]!.discountMinor.toString() })), ...(manualMode ? { manualDiscount: true } : {}), payments: parts.map(part => ({ paymentMethodId: part.methodId, amountMinor: part.amountMinor.toString(), ...(part.reference ? { reference: part.reference } : {}) })) };
-      const clearSale = () => { setCart([]); setReceipt(null); setCustomerId(''); setReceiptDiscount(0n); };
+      const clearSale = () => { finishReceipt(); setReceipt(null); };
       // A gift card is spent on the server at once; such a sale is never queued, so the card cannot be spent twice.
       if (parts.some(part => part.kind === 'GIFT_CARD')) {
         if (offlineSignedIn || offlineNetwork) throw new Error('Оплата гифт-картой работает только при связи с сервером.');
@@ -858,41 +962,42 @@ export function App() {
       setError(message(caught));
     } finally { setBusy(false); }
   }
+  if (cabinetConnecting) return <main className="web-pos-entry"><section className="panel" role="status"><h1>Входим в кассу…</h1><p>Загружаем магазин и права сотрудника.</p></section></main>;
   if (!signedIn) return <>{update.notification}<main className="login" inert={update.installing}><div className="login-shell">
   <aside className="login-story">
-    <div className="login-story-mark"><img src="/app-icon.svg" alt="" /></div>
+    <div className="login-story-mark"><img src={`${import.meta.env.BASE_URL}app-icon.svg`} alt="" /></div>
     <div className="login-story-copy">
       <p className="eyebrow">KOREA CRM · КАССА</p>
       <h2>Магазин под контролем.</h2>
     </div>
-    <img className="login-story-illustration" src="/login-boutique-v2.png" alt="Продавец за кассой магазина" />
+    <img className="login-story-illustration" src={`${import.meta.env.BASE_URL}login-boutique-v2.png`} alt="Продавец за кассой магазина" />
   </aside>
   {showSignup ? <section className="panel login-form login-signup-panel">
-    <img className="login-brand-logo" src="/koreacrm-logo.svg" alt="Korea Secret" />
+    <img className="login-brand-logo" src={`${import.meta.env.BASE_URL}koreacrm-logo.svg`} alt="Korea Secret" />
     <span className="login-welcome">НОВЫЙ МАГАЗИН</span>
     <h1>Начните с нами</h1>
     <p className="login-intro">Чтобы подключить кассу, оставьте заявку на сайте Madibaev Studio.</p>
-    <div className="login-signup-offer"><img src="/app-icon.svg" alt="" /><h2>Подключить Korea CRM</h2><p>Перейдите на сайт и свяжитесь с нами. Поможем запустить систему для вашего магазина.</p></div>
+    <div className="login-signup-offer"><img src={`${import.meta.env.BASE_URL}app-icon.svg`} alt="" /><h2>Подключить Korea CRM</h2><p>Перейдите на сайт и свяжитесь с нами. Поможем запустить систему для вашего магазина.</p></div>
     <a className="login-external-link" href="https://www.madibaevstudio.online/" target="_blank" rel="noopener noreferrer">Перейти на сайт <span aria-hidden="true">↗</span></a>
     <button className="login-return" type="button" onClick={() => setShowSignup(false)}>Вернуться ко входу</button>
   </section> : !storeConnection || setupRequested ? <form onSubmit={connectStore} className="panel login-form">
-    <img className="login-brand-logo" src="/koreacrm-logo.svg" alt="Korea Secret" />
+    <img className="login-brand-logo" src={`${import.meta.env.BASE_URL}koreacrm-logo.svg`} alt="Korea Secret" />
     <span className="login-welcome">{storeConnection ? 'НАСТРОЙКА МАГАЗИНА' : 'ПЕРВАЯ НАСТРОЙКА'}</span>
-    <h1>{storeConnection ? 'Изменить точку' : 'Подключить точку'}</h1>
-    <p className="login-intro">Введите адрес сервера и ID-код магазина. Касса запомнит точку — повторять настройку при каждом входе не нужно.</p>
+    <h1>{storeConnection ? 'Изменить магазин' : 'Подключить магазин'}</h1>
+    <p className="login-intro">Введите адрес сервера и ID-код магазина. Касса запомнит магазин — повторять настройку при каждом входе не нужно.</p>
     <label>Адрес сервера<input required type="url" value={apiUrl} onChange={event => setApiUrl(event.target.value)} placeholder="https://ваш-магазин.uz/api" /></label>
-    <label>Код магазина<input required autoFocus={setupRequested} autoComplete="off" minLength={2} maxLength={40} value={storeCode} onChange={event => setStoreCode(event.target.value.toUpperCase())} placeholder="Например, SADBARG" /></label>
-    <p className="scan-hint">Код находится в ЛК: «Магазины» → карточка точки → «Код подключения кассы». Код точки и личный код кассира — разные вещи.</p>
+    <label>Код магазина<input required autoFocus={setupRequested && desktopAutofocus()} autoComplete="off" minLength={2} maxLength={40} value={storeCode} onChange={event => setStoreCode(event.target.value.toUpperCase())} placeholder="Например, SADBARG" /></label>
+    <p className="scan-hint">Код находится в ЛК: «Магазины» → карточка магазина → «Код подключения кассы». Код магазина и личный код кассира — разные вещи.</p>
     {error && <p role="alert" className="error">{error}</p>}
-    <Button variant="primary" type="submit" disabled={busy}>{busy ? 'Проверяем точку…' : 'Сохранить точку'}</Button>
+    <Button variant="primary" type="submit" disabled={busy}>{busy ? 'Проверяем магазин…' : 'Сохранить магазин'}</Button>
     {storeConnection && <button type="button" className="connection-toggle" disabled={busy} onClick={() => { setSetupRequested(false); setError(''); }}>Отмена</button>}
     <button className="login-signup-button" type="button" onClick={() => setShowSignup(true)}>Подключить новый магазин</button>
   </form> : <form onSubmit={loginMode === 'scan' ? signInWithCode : signIn} className="panel login-form">
-    <img className="login-brand-logo" src="/koreacrm-logo.svg" alt="Korea Secret" />
+    <img className="login-brand-logo" src={`${import.meta.env.BASE_URL}koreacrm-logo.svg`} alt="Korea Secret" />
     <span className="login-welcome">ДОБРО ПОЖАЛОВАТЬ</span>
     <h1>Вход в кассу</h1>
-    <p className="login-intro"><strong>{storeConnection.name}</strong> · точка {storeConnection.code}<br />Войти могут сотрудники, назначенные в этот магазин.</p>
-    <button type="button" className="connection-toggle" disabled={busy} onClick={() => { setStoreCode(storeConnection.code); setSetupRequested(true); setError(''); }}>Изменить точку</button>
+    <p className="login-intro"><strong>{storeConnection.name}</strong> · код магазина {storeConnection.code}<br />Войти могут сотрудники, назначенные в этот магазин.</p>
+    <button type="button" className="connection-toggle" disabled={busy} onClick={() => { setStoreCode(storeConnection.code); setSetupRequested(true); setError(''); }}>Изменить магазин</button>
     <div className="login-modes"><button type="button" className={loginMode === 'password' ? 'selected' : ''} aria-pressed={loginMode === 'password'} onClick={() => { setCameraOpen(false); setLoginMode('password'); setError(''); }}>Логин и пароль</button><button type="button" className={loginMode === 'scan' ? 'selected' : ''} aria-pressed={loginMode === 'scan'} onClick={() => { setLoginMode('scan'); setError(''); }}>По коду</button></div>
     <div className="connection-settings"><button type="button" className="connection-toggle" aria-expanded={connectionOpen} onClick={() => setConnectionOpen(value => !value)}>{connectionOpen ? 'Скрыть адрес магазина' : 'Изменить адрес магазина'}</button>{connectionOpen && <div className="connection-fields"><label>Адрес магазина<input required type="url" value={apiUrl} onChange={event => setApiUrl(event.target.value)} placeholder="https://ваш-магазин.uz/api" /></label><p className="scan-hint">Ссылку для кассы выдаёт администратор. Обычно её нужно ввести только один раз.</p></div>}</div>
     {loginMode === 'password' ? <><label>Логин<input required autoComplete="username" value={login} onChange={event => setLogin(event.target.value)} /></label><label>Пароль<input required type="password" autoComplete="current-password" value={password} onChange={event => setPassword(event.target.value)} /></label></> : <>
@@ -916,11 +1021,19 @@ export function App() {
   const syncPanel = <section id="sync" className="panel sync-screen"><div className="screen-heading"><p>Каждый чек отправляется сразу после продажи. Если связь прервётся, касса сохранит чек и отправит его при восстановлении связи.</p></div><div className="sync-center"><div><strong>{offlineNetwork || !serverReachable ? 'Нет связи · чеки сохраняются на кассе' : unsent > 0 ? 'Связь есть · отправляем сохранённые чеки' : 'Связь есть · автоматическая отправка включена'}</strong><span>{unsent > 0 ? `Ожидают отправки: ${unsent} · ` : 'Неотправленных чеков нет · '}Нужна проверка: {queueSummary?.conflicts ?? 0} · Отправлено с этой кассы: {queueSummary?.synced ?? 0}</span><span>{queueSummary?.lastSyncedAt ? `Последняя отправка: ${new Date(queueSummary.lastSyncedAt).toLocaleString('ru-RU')}` : 'Продаж с этой кассы пока не было'}</span></div>{(queueSummary?.pending ?? 0) + (queueSummary?.errors ?? 0) > 0 && <button type="button" onClick={() => void syncQueuedSales(true)} disabled={!deviceReady || offlineNetwork || offlineSignedIn}>Повторить отправку</button>}</div><div className="sync-catalog"><div><strong>Товары без связи</strong><p>{cacheBusy ? cacheProgress || 'Обновляем товары…' : cacheStatus?.lastSyncedAt ? `Сохранено ${cacheStatus.productCount} ${russianCount(cacheStatus.productCount, 'товар', 'товара', 'товаров')} · клиентов: ${cacheStatus.customerCount}` : 'Товары ещё не сохранены'}</p></div><button type="button" disabled={cacheBusy || offlineSignedIn} onClick={() => void updateLocalCache()}>Обновить товары</button></div>{cacheError && <p className="cache-warning">Не удалось обновить товары: {cacheError}</p>}{databaseHealth && <p className="stock-notice">Локальная база: {databaseHealth.integrity === 'ok' ? 'исправна' : 'обнаружена ошибка, требуется восстановление из копии'}</p>}<details className="sync-support"><summary>Сведения для поддержки</summary><p>Номер кассы: {deviceId}</p></details>{queueEntries.filter(entry => entry.status === 'CONFLICT').map(entry => <ConflictSaleCard key={entry.operationId} entry={entry} methods={methods} disabled={busy || offlineSignedIn || !deviceReady || !serverReachable} onRetry={() => void retryConflict(entry)} />)}</section>;
   const notices = [error && { tone: 'error', text: error, clear: () => setError('') }, !deviceReady && deviceError && { tone: 'error', text: deviceError }, stockNotice && { tone: 'info', text: stockNotice, clear: () => setStockNotice('') }, queueNotice && { tone: 'info', text: queueNotice, clear: () => setQueueNotice('') }].filter(Boolean) as { tone: string; text: string; clear?: () => void }[];
 
-  return <>{update.notification}{idle.remaining !== null && <PosIdleWarning remaining={idle.remaining} onContinue={idle.continueSession} />}<main className="cs" inert={update.installing || idleWarning}>
+  const openReceiptTabs = orderedReceipts([...parked, { ...activeReceipt, createdAt: '', lines: cart, customer: selectedCustomer ?? null, returnMode }]).map(value => ({
+    id: value.id, label: value.label, quantity: value.lines.reduce((count, line) => count + line.quantity, 0),
+    customerName: value.customer ? `${value.customer.firstName} ${value.customer.lastName ?? ''}`.trim() : '', returning: value.returnMode,
+    ...(value.id === activeReceipt.id ? { total: totalsView.total } : {}),
+  }));
+  const receiptSwitcher = <ReceiptTabs tabs={openReceiptTabs} activeId={activeReceipt.id} disabled={busy || Boolean(pending) || payOpen || Boolean(success)} canCreate={Boolean(shift) && parked.length < maxParkedReceipts} onNew={newReceipt} onClose={closeReceipt} onPick={id => { const target = parked.find(value => value.id === id); if (target) restoreParked(target); }} />;
+  return <>{update.notification}{idleWarning && idle.remaining !== null && <PosIdleWarning remaining={idle.remaining} onContinue={idle.continueSession} />}<main className="cs" data-mobile-view={mobileView} inert={update.installing || idleWarning}>
     <section className="cs-left">
+      {mobile && receiptSwitcher}
       <header className="cs-bar">
         <button type="button" className="cs-mode" aria-label="Режим каталога" onClick={() => setOverlay('catalogMode')}><Icon name={catalogMode === 'products' ? 'tiles' : 'layout'} size={28} /></button>
         <label className="cs-search"><span className="sr-only">Поиск товара</span><input ref={searchRef} value={search} onChange={event => { setCatalogPage(1); setCatalogMode('products'); setSearch(event.target.value); }} onKeyDown={event => void scan(event)} placeholder="Поиск по наименованию, артикулу, штрихкоду, коду" disabled={Boolean(pending)} /><Kbd>F</Kbd></label>
+        <button type="button" className="cs-scan-product" aria-label="Сканировать штрихкод товара камерой" disabled={!shift || !deviceReady || busy || Boolean(pending) || !can('sales.create')} onClick={() => setProductCamera(true)}><Icon name="camera" size={24} /></button>
       </header>
       {notices.length > 0 && <div className="cs-notices">{notices.map((notice, index) => <p key={index} className={`cs-notice is-${notice.tone}`} role={notice.tone === 'error' ? 'alert' : 'status'}>{notice.text}{notice.clear && <button type="button" aria-label="Скрыть" onClick={notice.clear}><Icon name="close" size={16} /></button>}</p>)}</div>}
       {pending && <div className="cs-notices"><p className="cs-notice is-error">Не удалось получить подтверждение предыдущей продажи. Проверьте её, чтобы не провести дважды. <button type="button" className="cs-text-button is-accent" disabled={busy || !deviceReady || storeId !== pending.storeId} onClick={() => void retryPending()}>ПРОВЕРИТЬ ПРОДАЖУ</button></p></div>}
@@ -955,10 +1068,13 @@ export function App() {
     </section>
     <div className="cs-divider" />
     <section className={`cs-right${returnMode ? ' is-return' : ''}`}>
+      {mobile && mobileView === 'receipt' && notices.length > 0 && <div className="cs-notices">{notices.map((notice, index) => <p key={index} className={`cs-notice is-${notice.tone}`} role={notice.tone === 'error' ? 'alert' : 'status'}>{notice.text}{notice.clear && <button type="button" aria-label="Скрыть" onClick={notice.clear}><Icon name="close" size={16} /></button>}</p>)}</div>}
+      {receiptSwitcher}
       <header className="cs-bar">
         <button type="button" className="cs-customer" onClick={() => setOverlay('customer')} disabled={Boolean(pending)}><Icon name="search" /><span>{selectedCustomer ? `${selectedCustomer.firstName} ${selectedCustomer.lastName ?? ''}`.trim() : 'Розничный покупатель'}</span><Kbd>C</Kbd></button>
         {can('customers.create') && <button type="button" className="cs-add-customer" aria-label="Новый покупатель" disabled={offlineSignedIn || !serverReachable || Boolean(pending)} onClick={() => setOverlay('customerCreate')}><Icon name="personAdd" size={28} /></button>}
       </header>
+      {can('sales.view') && <div className="cs-journal-launch"><button type="button" aria-pressed={journalOpen} onClick={() => setJournalOpen(value => !value)}><Icon name="receipt" size={18} /> Журнал чеков <Kbd>F9</Kbd></button><span>Просмотр без закрытия продажи</span></div>}
       {!deviceReady ? <div className="cs-locked"><Icon name="lock" size={72} /><p>{registrationRequested ? 'Подключаем кассу…' : 'Касса не подключена к магазину'}</p><button type="button" className="cs-action is-primary" disabled={busy} onClick={() => registrationRequested ? setRegisterNonce(value => value + 1) : setRegistrationRequested(true)}>{registrationRequested ? 'ПОВТОРИТЬ ПОДКЛЮЧЕНИЕ' : 'ПОДКЛЮЧИТЬ КАССУ'}</button></div>
         : !shift ? <div className="cs-locked"><Icon name="lock" size={72} />{can('finance.cash') ? <button type="button" className="cs-action is-primary" disabled={offlineSignedIn} onClick={() => setOverlay('openShift')}>ОТКРЫТЬ СМЕНУ</button> : <p>Нет права открывать смену</p>}{offlineSignedIn && <p className="cs-caption">Для открытия смены нужна связь</p>}</div>
         : <>
@@ -988,6 +1104,13 @@ export function App() {
       </footer>
     </section>
 
+    <nav className="cs-mobile-nav" aria-label="Мобильная касса">
+      <button type="button" aria-pressed={mobileView === 'catalog'} onClick={() => setMobileView('catalog')}><Icon name="tiles" size={21} /><span>Товары</span></button>
+      <button type="button" onClick={() => setProductCamera(true)} disabled={!shift || !deviceReady || busy || Boolean(pending) || !can('sales.create')}><Icon name="camera" size={23} /><span>Сканировать</span></button>
+      <button type="button" aria-pressed={mobileView === 'receipt'} onClick={() => setMobileView('receipt')}><Icon name="receipt" size={21} /><span>{activeReceipt.label} · {cart.reduce((count, line) => count + line.quantity, 0)}</span></button>
+      <button type="button" onClick={() => setOverlay('menu')}><Icon name="menu" size={21} /><span>Меню</span></button>
+    </nav>
+    {productCamera && <CameraScanDialog purpose="product" onDetected={code => { setProductCamera(false); setMobileView('receipt'); void scanProduct(code); }} onClose={() => setProductCamera(false)} />}
     {overlay === 'catalogMode' && <CatalogModePopover mode={catalogMode} onPick={setCatalogMode} onClose={() => setOverlay(null)} />}
     {overlay === 'menu' && <PopoverMenu anchor="left" onClose={() => setOverlay(null)} header={<div className="cs-profile"><span className="cs-avatar">{(cashierName || login).slice(0, 1).toUpperCase()}</span><span><strong>{cashierName || login}</strong><small>{roleName}</small></span></div>} items={[
       { label: 'Выйти', icon: 'logout', onClick: requestSignOut },
@@ -996,7 +1119,7 @@ export function App() {
       { label: 'Закрыть смену', icon: 'lock', danger: true, hidden: !shift || !can('finance.cash'), onClick: () => setSheet('shift') },
       'divider',
       { label: 'Возврат долга', icon: 'debt', hidden: !can('customers.view'), onClick: () => setSheet('debts') },
-      { label: 'Журнал чеков', icon: 'receipt', hidden: !can('sales.view'), onClick: () => setSheet('history') },
+      { label: 'Журнал чеков', icon: 'receipt', hidden: !can('sales.view'), onClick: () => setJournalOpen(true) },
       { label: 'Смены', icon: 'clock', hidden: !can('finance.cash_view'), onClick: () => setSheet('shift') },
       { label: 'Непроведённые продажи', icon: 'sync', hidden: !hasDesktopCache(), onClick: () => setSheet('sync') },
       { label: 'Настройки', icon: 'settings', onClick: () => setSheet('settings') },
@@ -1013,13 +1136,13 @@ export function App() {
     {overlay === 'returnReason' && <ReturnReasonModal totalMinor={totalsView.total} busy={busy} onConfirm={reason => void returnWithoutReceipt(reason)} onClose={() => setOverlay(null)} />}
     {editedLine && <LineEditor name={editedLine.product.name} imageKey={editedLine.imageKey} apiUrl={client.baseUrl()} priceMinor={editedLine.priceMinor} quantity={editedLine.quantity} available={editedLine.available} discountMinor={editedLine.discountMinor} canDiscount={canManualDiscount} onApply={(quantity, discountMinor) => { setCart(current => current.map(item => item.product.id === editedLine.product.id ? { ...item, quantity, discountMinor } : item)); setLineEditId(''); }} onClose={() => setLineEditId('')} />}
     {payOpen && overlay === 'pay' && <PaymentScreen totals={totalsView} methods={newRules ? methods : methods.filter(method => method.kind !== 'GIFT_CARD')} onLookupGiftCard={code => client.get<GiftCardLookup>(`/gift-cards/lookup/${encodeURIComponent(code)}`)} customer={selectedCustomer ?? null} shiftOpen={Boolean(shift)} busy={busy} printDefault={settings.printByDefault} onChangeCustomer={() => setOverlay('customer')} onComplete={(parts, change, print, comment) => void completeSale(parts, change, print, comment)} onClose={() => { setPayOpen(false); setOverlay(null); }} />}
-    {success && <SaleSuccess totals={success.totals} methods={methods} parts={success.parts} change={success.change} onPrint={success.sale ? () => void printSale(success.sale!) : undefined} onClose={() => { setSuccess(null); window.setTimeout(() => searchRef.current?.focus(), 0); }} />}
+    {success && <SaleSuccess totals={success.totals} methods={methods} parts={success.parts} change={success.change} onPrint={success.sale ? () => void printSale(success.sale!) : undefined} onClose={() => { setSuccess(null); window.setTimeout(() => focusSearch(), 0); }} />}
 
-    {sheet === 'history' && <JournalModal client={client} storeId={storeId} deviceId={deviceId} shift={shift} canReturn={can('sales.return') && !pending && !projectedShift?.queuedCashMinor} printerHost={printerHost} errorText={message} onPrint={sale => void printSale(sale)} onReturned={() => { setSalesRevision(value => value + 1); void refreshShift().catch(caught => setError(message(caught))); }} onClose={() => setSheet(null)} />}
-    {sheet === 'debts' && <DebtsModal client={client} storeId={storeId} shift={shift} methods={methods} canPay={can('finance.customer_pay')} errorText={message} onPaid={cash => { if (cash) void refreshShift().catch(caught => setError(message(caught))); }} onClose={() => setSheet(null)} />}
+    {journalOpen && <JournalModal key={mobile ? 'mobile' : 'desktop'} floating={!mobile} client={client} storeId={storeId} deviceId={deviceId} shift={shift} canReturn={can('sales.return') && !pending && !projectedShift?.queuedCashMinor} printerHost={printerHost} errorText={message} onPrint={sale => void printSale(sale)} onReturned={() => { setSalesRevision(value => value + 1); void refreshShift().catch(caught => setError(message(caught))); }} onClose={() => setJournalOpen(false)} />}
+    {sheet === 'debts' && <DebtsModal client={client} storeId={storeId} shift={shift} methods={methods} canPay={can('finance.customer_pay')} errorText={message} onPaid={cash => { if (cash) void refreshShift().catch(caught => setError(message(caught))); }} onClose={() => setJournalOpen(false)} />}
     {sheet === 'shift' && <Sheet title="Смены" onClose={() => setSheet(null)}><ShiftsScreen hasQueuedSales={unsent > 0} client={client} storeId={storeId} deviceId={deviceId} current={shift} canManage={can('finance.cash')} queuedCashMinor={projectedShift?.queuedCashMinor ?? 0n} printerHost={printerHost} errorText={message} onClosed={() => { setShift(null); setReturnMode(false); void persistShift(null); flashNotice('Смена закрыта.'); }} onCashChanged={() => void refreshShift().catch(caught => setError(message(caught)))} /></Sheet>}
     {sheet === 'sync' && <Sheet title="Непроведённые продажи" onClose={() => setSheet(null)}>{syncPanel}</Sheet>}
-    {sheet === 'settings' && <Sheet title="Настройки кассы" onClose={() => setSheet(null)}><SettingsPanel value={{ ...settings, printerHost }} version={installedVersion} update={update} canEditIdle={managerSession} onChange={next => { setSettings(next); setPrinterHost(next.printerHost); localStorage.setItem('koreacrm-pos-printer-host', next.printerHost); }} /></Sheet>}
+    {sheet === 'settings' && <Sheet title="Настройки кассы" onClose={() => setSheet(null)}><SettingsPanel value={{ ...settings, printerHost }} version={installedVersion} update={update} canEditIdle={managerSession && !mobileSession} onChange={next => { setSettings(next); setPrinterHost(next.printerHost); localStorage.setItem('koreacrm-pos-printer-host', next.printerHost); }} /></Sheet>}
 
     {receipt && receiptScreen === 'history' && <div className="receipt-backdrop" onMouseDown={event => { if (event.target === event.currentTarget) setReceipt(null); }}><section id="receipt" className="panel receipt" role="dialog" aria-modal="true" aria-labelledby="receipt-title" onKeyDown={event => { if (event.key === 'Escape') setReceipt(null); }}><div className="receipt-heading"><div><h2 id="receipt-title">Чек {receipt.number}</h2><small>Не является фискальным чеком</small></div><div><button className="quiet" onClick={() => void printSale(receipt)}>Печать</button><button disabled={busy || !printerHost.trim()} onClick={() => void printSale(receipt)}>На чековый принтер</button></div></div>{(receipt.returns?.length ?? 0) > 0 && <p className="receipt-returned">Возврат по этому чеку · возвращено {formatMinor(receipt.returns.reduce((total, item) => total + BigInt(item.amountMinor), 0n))}</p>}<p>{receipt.store.name} · {receipt.store.address ?? ''} · {receipt.store.phone ?? ''}</p><p>{new Date(receipt.createdAt).toLocaleString('ru-RU')} · кассир {receipt.employee.name}{receipt.seller ? ` · продавец ${receipt.seller.name}` : ''}</p>{receipt.customer && <p>{receipt.customer.firstName} {receipt.customer.phone}</p>}<ul>{receipt.items.map(item => <li key={item.id}><span>{item.product.name} × {item.quantity}</span><strong>{formatMinor(item.totalMinor)}</strong></li>)}</ul><p>Скидка: {formatMinor(receipt.discountMinor)}</p><p className="total">Итого <strong>{formatMinor(receipt.totalMinor)}</strong></p>{receipt.payments.map(part => <p key={part.id}>{part.paymentMethod.name}: {formatMinor(part.amountMinor)}</p>)}<button type="button" className="primary receipt-close" autoFocus onClick={() => setReceipt(null)}>Закрыть</button></section></div>}
   </main></>;

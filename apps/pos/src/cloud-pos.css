@@ -32,6 +32,9 @@
 :root:has(.cs), :root:has(.cs) body { background: #f4f4f6; }
 .cs *, .cs-overlay *, .cs-sheet *, .cs-pay *, .cs-pop-backdrop * { box-sizing: border-box; }
 :where(.cs, .cs-overlay, .cs-pay, .cs-pop-backdrop, .cs-sheet-head) button { font-family: var(--pos-font); color: inherit; border: 0; border-radius: var(--r-xs); background: transparent; padding: 0; margin: 0; cursor: pointer; box-shadow: none; min-height: 0; transform: none; }
+/* Native touch highlights and legacy keyboard rings must not paint half a control. */
+:is(.cs, .cs-overlay, .cs-sheet, .cs-pay, .cs-pop-backdrop) button { -webkit-tap-highlight-color:transparent; touch-action:manipulation; user-select:none; }
+:is(.cs, .cs-overlay, .cs-sheet, .cs-pay, .cs-pop-backdrop) button:focus-visible { outline:2px solid var(--pos-primary); outline-offset:2px; }
 :where(.cs, .cs-overlay, .cs-pay, .cs-pop-backdrop) button:disabled { cursor: default; opacity: 0.45; }
 :where(.cs, .cs-overlay, .cs-pay) :is(input, textarea, select) { min-height: 0; box-shadow: none; font-family: var(--pos-font); color: var(--pos-text); background: transparent; border: 1px solid var(--pos-outline); border-radius: var(--r-xs); padding: 10px 12px; margin: 0; width: 100%; font-size: 16px; outline: none; }
 :where(.cs, .cs-overlay, .cs-pay) :is(input, textarea)::placeholder { color: var(--pos-text-3); }
@@ -209,6 +212,9 @@
 .cs-modal-head h2 { margin: 0; font-size: 20px; font-weight: 500; }
 .cs-modal-body { display: grid; gap: 22px; padding: 28px 40px; overflow-y: auto; }
 .cs-modal-foot { padding: 8px; border-top: 1px solid var(--pos-border); }
+.cs-overlay .cs-confirmation { display:flex; align-items:flex-start; gap:12px; min-height:44px; padding:10px 0; cursor:pointer; }
+.cs-overlay .cs-confirmation > input[type='checkbox'] { flex:none; width:22px; height:22px; min-height:22px; margin:0; padding:0; accent-color:var(--pos-primary); }
+.cs-confirmation > span { min-width:0; line-height:1.4; }
 .cs-line-modal .cs-modal-head { border-bottom: 0; background: linear-gradient(var(--pos-raised) 0 30px, transparent 30px); }
 .cs-line-modal .cs-modal-head h2 { font-size: 18px; }
 .cs-line-title { display: inline-flex; align-items: center; gap: 20px; }
@@ -522,6 +528,9 @@
 .cs-set-box > button.is-on i { box-shadow: inset 0 0 0 4px var(--pos-raised), inset 0 0 0 10px var(--pos-primary); }
 .cs-set-box > button.is-check .cs-icon { visibility: hidden; }
 .cs-set-box > button.is-check.is-on .cs-icon { visibility: visible; }
+.cs-legacy .cs-set-box > button.is-on { background:var(--pos-soft) !important; }
+.cs-set-box > button.is-check .cs-icon { visibility:visible; width:22px; height:22px; padding:2px; border:1.5px solid var(--pos-outline); border-radius:4px; stroke:transparent; }
+.cs-set-box > button.is-check.is-on .cs-icon { border-color:var(--pos-primary); background:var(--pos-primary); color:#fff; stroke:currentColor; }
 .cs-range { display: grid; grid-template-columns: 140px 1fr 40px; align-items: center; gap: 12px; font-size: 14px; }
 .cs-range input { accent-color: var(--pos-primary-2); }
 .cs-range em { font-style: normal; }
@@ -700,3 +709,25 @@
   width: auto;
   min-height: 40px;
 }
+
+/* Parallel sales: every draft stays visible and can be resumed with one click. */
+.cs-receipt-tabs { display:flex; flex:none; gap:6px; padding:8px; overflow-x:auto; border-bottom:1px solid var(--pos-border); background:var(--pos-bg); }
+.cs-receipt-tabs > button { display:flex; flex-direction:column; align-items:flex-start; gap:2px; flex:none; min-width:100px; padding:8px 12px; border:1px solid var(--pos-border); border-radius:10px; background:var(--pos-surface); font-size:15px; }
+.cs-receipt-tabs > button.is-active { border-color:var(--pos-primary); background:var(--pos-soft); box-shadow:inset 0 -3px var(--pos-primary); }
+.cs-receipt-tabs small { font-size:12px; color:var(--pos-text-2); max-width:180px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.cs-receipt-tabs > .cs-new-receipt { justify-content:center; color:var(--pos-primary); font-weight:600; }
+.cs-journal-launch { display:flex; align-items:center; justify-content:space-between; gap:10px; padding:6px 12px; border-bottom:1px solid var(--pos-border); font-size:13px; }
+.cs-journal-launch button { display:flex; align-items:center; gap:8px; color:var(--pos-primary); padding:5px; }
+.cs-journal-launch > span { color:var(--pos-text-2); }
+/* A movable, resizable non-modal journal; clicks outside it still reach the sale. */
+.cs-overlay.cs-journal-floating { display:block; padding:0; background:transparent; pointer-events:none; z-index:35; }
+.cs-journal-floating > .cs-journal-window { position:absolute; pointer-events:auto; width:min(720px, calc(100vw - 32px)); height:min(660px, calc(100vh - 104px)); min-width:320px; min-height:220px; max-height:calc(100vh - 68px); resize:both; border:1px solid var(--pos-border); border-radius:12px; box-shadow:0 12px 48px #30202840; }
+.cs-journal-window > .cs-modal-head { cursor:move; touch-action:none; user-select:none; padding:10px 16px; gap:12px; }
+.cs-journal-window > .cs-modal-head h2 { flex:1; white-space:nowrap; }
+.cs-journal-window > .cs-modal-head button { font-size:12px; }
+.cs-journal-window .cs-journal-body { grid-template-columns:190px minmax(0,1fr); }
+.cs-journal-window .cs-journal-filter { padding:12px; }
+.cs-journal-window .cs-journal-body[hidden] { display:none; }
+.cs-journal-floating > .cs-journal-window.is-minimized { height:68px; min-height:68px; resize:none; }
+.cs-journal-floating > .cs-overlay { pointer-events:auto; }
+@media(max-width:650px) { .cs-journal-window .cs-journal-body { grid-template-columns:1fr; overflow:auto; } .cs-journal-launch > span { display:none; } }

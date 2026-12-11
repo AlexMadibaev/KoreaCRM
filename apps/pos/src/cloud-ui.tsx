@@ -15,14 +15,15 @@ function onKey(event: KeyboardEvent) {
   if (event.key === 'Enter' && top.enter && !(event.target instanceof HTMLTextAreaElement) && !(event.target instanceof HTMLButtonElement)) { event.preventDefault(); event.stopImmediatePropagation(); top.enter(); }
 }
 export function hasOverlay() { return overlayStack.length > 0; }
-export function useOverlayKeys(handlers: KeyHandlers) {
+export function useOverlayKeys(handlers: KeyHandlers, enabled = true) {
   const ref = useRef(handlers);
   ref.current = handlers;
   useEffect(() => {
+    if (!enabled) return;
     overlayStack.push(ref);
     if (!listening) { window.addEventListener('keydown', onKey, true); listening = true; }
     return () => { overlayStack.splice(overlayStack.indexOf(ref), 1); };
-  }, []);
+  }, [enabled]);
 }
 
 export const Kbd = ({ children }: { children: ReactNode }) => <kbd className="cs-kbd">{children}</kbd>;
@@ -31,6 +32,7 @@ export function Icon({ name, size = 24 }: { name: keyof typeof icons; size?: num
   return <svg className="cs-icon" width={size} height={size} viewBox="0 0 24 24" aria-hidden="true"><path d={icons[name]} /></svg>;
 }
 const icons = {
+  camera: 'M3 7h4l2-3h6l2 3h4v13H3zM16 13a4 4 0 1 1-8 0 4 4 0 0 1 8 0z',
   grid: 'M4 4h7v7H4zM13 4h7v7h-7zM4 13h7v7H4zM13 13h7v7h-7z',
   search: 'M10.5 18a7.5 7.5 0 1 1 0-15 7.5 7.5 0 0 1 0 15zM21 21l-5.2-5.2',
   personAdd: 'M15 19v-1.5a4.5 4.5 0 0 0-9 0V19M10.5 10a3.5 3.5 0 1 0 0-7 3.5 3.5 0 0 0 0 7zM19 8v6M16 11h6',
@@ -75,7 +77,7 @@ const icons = {
 export function Modal({ title, onClose, children, action, width = 444, className = '' }: { title: ReactNode; onClose: () => void; children: ReactNode; action?: { label: ReactNode; onClick: () => void; disabled?: boolean; tone?: 'accent' | 'primary' | 'danger' }; width?: number; className?: string }) {
   useOverlayKeys({ escape: onClose, enter: action && !action.disabled ? action.onClick : undefined });
   return <div className="cs-overlay" onMouseDown={event => { if (event.target === event.currentTarget) onClose(); }}>
-    <section className={`cs-modal ${className}`} style={{ width }} role="dialog" aria-modal="true">
+    <section className={`cs-modal ${className}`} style={{ width }} role="dialog" aria-modal="true" aria-label={typeof title === 'string' ? title : undefined}>
       <header className="cs-modal-head"><h2>{title}</h2><button type="button" className="cs-text-button" onClick={onClose}>ЗАКРЫТЬ <Kbd>ESC</Kbd></button></header>
       <div className="cs-modal-body">{children}</div>
       {action && <footer className="cs-modal-foot"><button type="button" className={`cs-action is-${action.tone ?? 'accent'}`} disabled={action.disabled} onClick={action.onClick}><span>{action.label}</span><Kbd>ENTER</Kbd></button></footer>}

@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useState } from 'react';
+import { desktopAutofocus } from './mobile-layout';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import type { createApiClient } from '@koreacrm/api-client';
 import { MoneyInput } from '@koreacrm/ui';
@@ -111,7 +112,7 @@ function CashOperationModal({ client, storeId, shiftId, type, expectedMinor, err
     finally { setBusy(false); }
   }
   return <Modal title={type === 'DEPOSIT' ? 'Приём' : 'Выдача'} onClose={onClose} action={{ label: 'СОЗДАТЬ', tone: 'accent', disabled: busy || !valid, onClick: () => void submit() }}>
-    <label className="cs-outlined"><span>Сумма *</span><MoneyInput autoFocus valueMinor={amount || '0'} onMinorChange={setAmount} /><em>смн.</em></label>
+    <label className="cs-outlined"><span>Сумма *</span><MoneyInput autoFocus={desktopAutofocus()} valueMinor={amount || '0'} onMinorChange={setAmount} /><em>смн.</em></label>
     <label className="cs-outlined is-area"><span>Комментарий *</span><textarea value={comment} onChange={event => setComment(event.target.value)} maxLength={1000} placeholder={type === 'DEPOSIT' ? 'Например, размен' : 'Например, инкассация, аренда'} /></label>
     {error && <p className="cs-error">{error}</p>}
   </Modal>;
@@ -139,17 +140,21 @@ function CloseShiftModal({ client, storeId, shiftId, expectedMinor, reward, hasQ
   return <Modal title="Сверка и закрытие смены" onClose={onClose} action={{ label: 'ПОДТВЕРДИТЬ И ЗАКРЫТЬ', tone: 'danger', disabled: busy || !reward || !confirmed || remaining < 0n || hasQueuedSales || queuedCashMinor > 0n, onClick: () => void close() }}>
     <p className="cs-caption">Пересчитайте наличные в кассе. Расхождение будет проведено в этой смене.</p>
     <div className="cs-field"><span>Расчётная сумма</span><strong>{formatMinor(expectedMinor)}смн.</strong></div>
-    <label className="cs-outlined"><span>Пересчитанные наличные до выплаты %</span><MoneyInput autoFocus valueMinor={counted} onMinorChange={value => { setCounted(value); setConfirmed(false); }} /><em>смн.</em></label>
+    <label className="cs-outlined"><span>Пересчитанные наличные до выплаты %</span><MoneyInput autoFocus={desktopAutofocus()} valueMinor={counted} onMinorChange={value => { setCounted(value); setConfirmed(false); }} /><em>смн.</em></label>
     <p className={variance === 0n ? 'cs-ok' : 'cs-error'}>{varianceLabel(variance)}</p>
     {variance !== 0n && <label className="cs-outlined is-area is-required"><span>Причина расхождения *</span><textarea value={comment} onChange={event => setComment(event.target.value)} maxLength={1000} /></label>}
-    {reward ? <><p>Вознаграждение сотруднику <strong>{reward.employeeName}</strong>: <strong>{formatMinor(payable)} смн.</strong></p><p>Выплатить сейчас: <strong>{formatMinor(payout)} смн.</strong>, перенести на следующую смену: <strong>{formatMinor(deferred)} смн.</strong></p><p>Останется для следующей смены: <strong>{formatMinor(remaining)} смн.</strong></p><label><input type="checkbox" checked={confirmed} onChange={event => setConfirmed(event.target.checked)} /> Наличные пересчитаны, выплату и остаток подтверждаю.</label><p className="cs-caption">Заберите вознаграждение после успешного закрытия. Повторно выплата не проводится.</p></> : <p className="cs-error">Обновите сервер для расчёта вознаграждения при закрытии.</p>}
+    {reward ? <><p>Вознаграждение сотруднику <strong>{reward.employeeName}</strong>: <strong>{formatMinor(payable)} смн.</strong></p><p>Выплатить сейчас: <strong>{formatMinor(payout)} смн.</strong>, перенести на следующую смену: <strong>{formatMinor(deferred)} смн.</strong></p><p>Останется для следующей смены: <strong>{formatMinor(remaining)} смн.</strong></p><label className="cs-confirmation"><input type="checkbox" checked={confirmed} onChange={event => setConfirmed(event.target.checked)} /><span>Наличные пересчитаны, выплату и остаток подтверждаю.</span></label><p className="cs-caption">Заберите вознаграждение после успешного закрытия. Повторно выплата не проводится.</p></> : <p className="cs-error">Обновите сервер для расчёта вознаграждения при закрытии.</p>}
     {(hasQueuedSales || queuedCashMinor > 0n) && <p className="cs-error">Перед закрытием отправьте все сохранённые чеки.</p>}
     {error && <p className="cs-error">{error}</p>}
   </Modal>;
 }
 
 /** Receipt journal: search, payment and item details, printing and returns. */
-export function JournalModal({ client, storeId, deviceId, shift, canReturn, printerHost, errorText, onPrint, onReturned, onClose }: { client: Client; storeId: string; deviceId: string; shift: PosShift | null; canReturn: boolean; printerHost: string; errorText: (caught: unknown) => string; onPrint: (sale: PosSale) => void; onReturned: () => void; onClose: () => void }) {
+export function JournalModal({ client, storeId, deviceId, shift, canReturn, printerHost, errorText, onPrint, onReturned, onClose, floating = false }: { client: Client; storeId: string; deviceId: string; shift: PosShift | null; canReturn: boolean; printerHost: string; errorText: (caught: unknown) => string; onPrint: (sale: PosSale) => void; onReturned: () => void; onClose: () => void; floating?: boolean }) {
+  const [position, setPosition] = useState({ x: 16, y: 88 });
+  const [minimized, setMinimized] = useState(false);
+  const drag = useRef<{ x: number; y: number } | null>(null);
+  const request = useRef(0);
   const [search, setSearch] = useState(''), [day, setDay] = useState('');
   const [pages, setPages] = useState<{ items: PosSale[]; total: number; page: number }>({ items: [], total: 0, page: 1 });
   const [loading, setLoading] = useState(false), [error, setError] = useState('');
@@ -157,24 +162,27 @@ export function JournalModal({ client, storeId, deviceId, shift, canReturn, prin
   const [returning, setReturning] = useState<PosSale | null>(null);
   const [revision, setRevision] = useState(0);
   const load = useCallback(async (page: number, query: string, date: string) => {
-    setLoading(true);
+    const serial = ++request.current;
+    setLoading(true); setError('');
     // The day is taken in the till's local time zone.
     const range = date ? `&from=${encodeURIComponent(new Date(`${date}T00:00:00`).toISOString())}&to=${encodeURIComponent(new Date(new Date(`${date}T00:00:00`).getTime() + 86_400_000).toISOString())}` : '';
     try {
       const data = await client.get<PosPage<PosSale>>(`/stores/${storeId}/sales?limit=10&page=${page}${query.trim() ? `&search=${encodeURIComponent(query.trim())}` : ''}${range}`);
+      if (serial !== request.current) return;
       setPages(current => ({ items: page === 1 ? data.items : [...current.items, ...data.items], total: data.total, page }));
-    } catch (caught) { setError(errorText(caught)); }
-    finally { setLoading(false); }
+    } catch (caught) { if (serial === request.current) setError(errorText(caught)); }
+    finally { if (serial === request.current) setLoading(false); }
   }, [client, storeId, errorText]);
-  useEffect(() => { const timer = window.setTimeout(() => void load(1, search, day), search ? 300 : 0); return () => window.clearTimeout(timer); }, [load, search, day, revision]);
-  useOverlayKeys({ escape: () => { if (!returning) onClose(); } });
+  useEffect(() => { const timer = window.setTimeout(() => void load(1, search, day), search ? 300 : 0); return () => { window.clearTimeout(timer); request.current++; }; }, [load, search, day, revision]);
+  useOverlayKeys({ escape: () => { if (!returning) onClose(); } }, !floating);
   const toggle = (id: string, part: 'pay' | 'items') => setOpen(current => ({ ...current, [id]: current[id] === part ? undefined : part }));
-  return <div className="cs-overlay" onMouseDown={event => { if (event.target === event.currentTarget) onClose(); }}>
-    <section className="cs-modal cs-journal" role="dialog" aria-modal="true" aria-label="Журнал чеков">
-      <header className="cs-modal-head"><h2>Журнал чеков</h2><button type="button" className="cs-text-button" onClick={onClose}>ЗАКРЫТЬ <Kbd>ESC</Kbd></button></header>
-      <div className="cs-journal-body">
+  return <div className={`cs-overlay${floating ? ' cs-journal-floating' : ''}`} onMouseDown={event => { if (!floating && event.target === event.currentTarget) onClose(); }}>
+    <section className={`cs-modal cs-journal${floating ? ' cs-journal-window' : ''}${minimized ? ' is-minimized' : ''}`} style={floating ? { left: position.x, top: position.y } : undefined} role="dialog" aria-modal={floating ? undefined : true} aria-label="Журнал чеков" onKeyDown={event => { if (floating) { event.stopPropagation(); if (event.key === 'Escape' && !returning) { event.preventDefault(); onClose(); } } }}>
+      <header className="cs-modal-head" onPointerDown={event => { if (!floating || event.button !== 0 || (event.target as Element).closest('button')) return; drag.current = { x: event.clientX - position.x, y: event.clientY - position.y }; event.currentTarget.setPointerCapture(event.pointerId); }} onPointerMove={event => { if (drag.current) setPosition({ x: Math.max(0, Math.min(window.innerWidth - 320, event.clientX - drag.current.x)), y: Math.max(0, Math.min(window.innerHeight - 68, event.clientY - drag.current.y)) }); }} onPointerUp={() => { drag.current = null; }} onPointerCancel={() => { drag.current = null; }}><h2>Журнал чеков</h2>{floating && <button type="button" className="cs-text-button" onClick={() => setMinimized(value => !value)}>{minimized ? 'РАЗВЕРНУТЬ' : 'СВЕРНУТЬ'}</button>}<button type="button" className="cs-text-button" onClick={() => setRevision(value => value + 1)}>ОБНОВИТЬ</button><button type="button" className="cs-text-button" onClick={onClose}>ЗАКРЫТЬ <Kbd>ESC</Kbd></button></header>
+      <div className="cs-journal-body" hidden={minimized}>
         <aside className="cs-journal-filter"><p><Icon name="search" size={16} /> Фильтр{day && <span className="cs-filter-day"><Icon name="calendar" size={16} /> {new Date(`${day}T00:00:00`).toLocaleDateString('ru-RU', { day: 'numeric', month: 'long', year: 'numeric' })}</span>}</p><label className="cs-date-button"><Icon name="calendar" size={18} /><span>{day ? 'ДРУГАЯ ДАТА' : 'ВЫБЕРИТЕ ДАТУ'}</span><input type="date" value={day} onClick={event => event.currentTarget.showPicker?.()} onChange={event => setDay(event.target.value)} /></label>{day && <button type="button" className="cs-text-button" onClick={() => setDay('')}>ВСЕ ДАТЫ</button>}<label className="cs-outlined"><span>Номер чека или телефон</span><input value={search} onChange={event => setSearch(event.target.value)} placeholder="# Введите номер" /></label></aside>
         <div className="cs-journal-list">
+          {loading && <p role="status">Загрузка чеков…</p>}
           {error && <p className="cs-notice is-error">{error}</p>}
           {!loading && !pages.items.length && <p className="cs-caption">Чеков не найдено.</p>}
           {pages.items.map(sale => {
@@ -275,7 +283,7 @@ export function DebtsModal({ client, storeId, shift, methods, canPay, errorText,
     {debt > 0n && <button type="button" className="cs-action is-accent" onClick={() => setPaying(debt)}>ПОГАСИТЬ ВЕСЬ ДОЛГ {formatMinor(debt)}СМН.</button>}
   </Modal>;
   return <Modal title="Список должников" width={500} onClose={onClose}>
-    <label className="cs-outlined"><Icon name="search" size={20} /><input autoFocus value={search} onChange={event => setSearch(event.target.value)} placeholder="Введите текст для поиска" /></label>
+    <label className="cs-outlined"><Icon name="search" size={20} /><input autoFocus={desktopAutofocus()} value={search} onChange={event => setSearch(event.target.value)} placeholder="Введите текст для поиска" /></label>
     {error && <p className="cs-error">{error}</p>}
     <p className="cs-caption">Найдено {debtors.length}</p>
     <ul className="cs-debtors">{debtors.map(item => <li key={item.id}><button type="button" onClick={() => setCustomer(item)}><span className="cs-avatar is-cyan is-square">{initials(name(item))}</span><strong>{name(item)}</strong><span>{formatMinor(item.debtBalanceMinor ?? '0')}смн.</span></button></li>)}</ul>
@@ -301,7 +309,7 @@ function DebtPayModal({ client, storeId, shift, customer, methods, defaultMinor,
   }
   return <Modal title={`${customer.firstName} ${customer.lastName ?? ''}`.trim()} width={400} onClose={onClose} action={{ label: `ЗАКРЫТЬ ДОЛГ НА СУММУ ${formatMinor(value)}СМН.`, tone: 'accent', disabled: busy || !canPay || value <= 0n || value > debt, onClick: () => void pay() }}>
     <div className="cs-methods is-two">{options.map(item => <button type="button" key={item.id} className={item.id === methodId ? 'is-on' : ''} onClick={() => setMethodId(item.id)}><span className="cs-method-tile"><Icon name={methodIcon(item.kind)} size={28} /></span><small>{item.name}</small></button>)}</div>
-    <label className="cs-outlined"><span>К оплате</span><MoneyInput autoFocus valueMinor={amount} onMinorChange={setAmount} /></label>
+    <label className="cs-outlined"><span>К оплате</span><MoneyInput autoFocus={desktopAutofocus()} valueMinor={amount} onMinorChange={setAmount} /></label>
     <div className="cs-debt-box"><span>Общий долг составит:</span><strong>{formatMinor(debt - (value > debt ? debt : value))}смн.</strong></div>
     {!canPay && <p className="cs-caption">Нет права принимать оплату долга.</p>}
     {error && <p className="cs-error">{error}</p>}

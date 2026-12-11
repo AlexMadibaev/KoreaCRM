@@ -1,1 +1,1 @@
-{"extends":"../../tsconfig.base.json","compilerOptions":{"jsx":"react-jsx","noEmit":true},"include":["src","capacitor.config.ts"]}
+{"extends":"../../tsconfig.base.json","compilerOptions":{"jsx":"react-jsx","noEmit":true,"allowImportingTsExtensions":true,"types":["vite/client"]},"include":["src","capacitor.config.ts"]}

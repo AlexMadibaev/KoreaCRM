@@ -24,7 +24,7 @@ const products = [
   { id: 'ab0840b9-60f7-40c5-a4bf-649ec9fe4db0', brandId: 'demo-skin1004', categoryId: 'demo-serums', name: 'Madagascar Centella Ampoule 100 ml', sku: 'PHOTO-DEMO-03', status: 'ACTIVE', barcodes: [], priceMinor: 0, quantity: 0 },
   { id: 'demo-cream', name: 'Крем для лица Centella', sku: 'KR-001', status: 'ACTIVE', barcodes: [{ value: '4600000000011' }], priceMinor: 129000, quantity: 24 },
   { id: 'demo-serum', categoryId: 'demo-serums', name: 'Сыворотка с ниацинамидом', sku: 'KR-002', status: 'ACTIVE', barcodes: [{ value: '4600000000028' }], priceMinor: 189000, quantity: 18 },
-  { id: 'demo-cleanser', categoryId: 'demo-cleansing', name: 'Очищающая пенка', sku: 'KR-003', status: 'ACTIVE', barcodes: [{ value: '4600000000035' }], priceMinor: 95000, quantity: 32 },
+  { id: 'demo-cleanser', categoryId: 'demo-cleansing', name: 'Очищающая пенка', sku: 'KR-003', status: 'ACTIVE', barcodes: [{ value: '4600000000035' }, { value: '4006381333931' }], priceMinor: 95000, quantity: 32 },
   { id: 'demo-p0', categoryId: 'demo-sun', name: 'Солнцезащитный крем Round Lab Birch Juice SPF50+', sku: 'KR-100', status: 'ACTIVE', barcodes: [{ value: '4600000000100' }], priceMinor: 165000, quantity: 12 },
   { id: 'demo-p1', categoryId: 'demo-serums', name: 'Anua Heartleaf 77% Soothing Toner', sku: 'KR-101', status: 'ACTIVE', barcodes: [{ value: '4600000000101' }], priceMinor: 210000, quantity: 9 },
   { id: 'demo-p2', categoryId: 'demo-serums', name: 'Medicube PDRN Pink Peptide Serum', sku: 'KR-102', status: 'ACTIVE', barcodes: [{ value: '4600000000102' }], priceMinor: 245000, quantity: 6 },
@@ -134,6 +134,30 @@ function send(response, status, value) {
 
 function page(items) { return { items, total: items.length, page: 1, limit: 100 }; }
 function error(response, status, message) { send(response, status, { message }); }
+
+function demoShiftReport(shift) {
+  const shiftSales = [...sales.values()].filter(sale => sale.cashShiftId === shift.id);
+  const shiftReturns = [...returns.values()].filter(record => record.cashShiftId === shift.id);
+  const payments = [...customerPayments.values()].filter(payment => payment.cashShiftId === shift.id);
+  const operations = [...cashOperations.values()].filter(operation => operation.cashShiftId === shift.id);
+  const total = (items, field = 'amountMinor') => items.reduce((value, item) => value + BigInt(item[field] ?? '0'), 0n).toString();
+  const byMethod = parts => methods.flatMap(method => {
+    const matching = parts.filter(part => part.paymentMethod.id === method.id);
+    return matching.length ? [{ paymentMethodId: method.id, name: method.name, kind: method.kind, amountMinor: total(matching) }] : [];
+  });
+  const saleParts = shiftSales.flatMap(sale => sale.payments);
+  const refundParts = shiftReturns.map(record => ({ amountMinor: record.amountMinor, paymentMethod: methods[0] }));
+  const manualTotal = type => total(operations.filter(operation => operation.type === type));
+  return {
+    reward: { employeeId: shift.openedById, employeeName: shift.openedBy, earnedMinor: '0', payableMinor: '0', paidMinor: '0', balanceMinor: '0' },
+    shift: { ...shift, store: { name: store.name, address: 'Тестовый адрес' } },
+    sales: { count: shiftSales.length, subtotalMinor: (BigInt(total(shiftSales, 'totalMinor')) + BigInt(total(shiftSales, 'discountMinor'))).toString(), discountMinor: total(shiftSales, 'discountMinor'), totalMinor: total(shiftSales, 'totalMinor'), debtMinor: total(saleParts.filter(part => part.paymentMethod.kind === 'DEBT')), byMethod: byMethod(saleParts) },
+    returns: { count: shiftReturns.length, amountMinor: total(shiftReturns), byMethod: byMethod(refundParts) },
+    customerPayments: { count: payments.length, amountMinor: total(payments), byMethod: byMethod(payments) },
+    cash: { openingMinor: shift.openingCashMinor, salesMinor: total(saleParts.filter(part => part.paymentMethod.kind === 'CASH')), customerPaymentsMinor: total(payments.filter(part => part.paymentMethod.kind === 'CASH')), refundsMinor: total(shiftReturns), depositsMinor: manualTotal('DEPOSIT'), withdrawalsMinor: manualTotal('WITHDRAWAL'), expensesMinor: total([...expenses.values()].filter(expense => expense.cashShiftId === shift.id)), correctionsMinor: manualTotal('CORRECTION'), expectedMinor: shift.expectedCashMinor },
+    operations,
+  };
+}
 
 const server = createServer(async (request, response) => {
   if (request.method === 'OPTIONS') return send(response, 204, null);
@@ -377,16 +401,31 @@ const server = createServer(async (request, response) => {
       if (!category) return error(response, 404, 'Категория не найдена');
       const shift = body.paymentMethod === 'CASH' ? shifts.get(body.cashShiftId) : null;
       if (body.paymentMethod === 'CASH' && (!shift || shift.status !== 'OPEN' || BigInt(shift.expectedCashMinor) < BigInt(body.amountMinor))) return error(response, 409, 'Проверьте открытую смену и остаток наличных');
-      const expense = { id: randomUUID(), operationId: body.operationId, amountMinor: body.amountMinor, paymentMethod: body.paymentMethod, date: body.date, description: body.description ?? null, category };
+      const expense = { id: randomUUID(), operationId: body.operationId, cashShiftId: shift?.id ?? null, amountMinor: body.amountMinor, paymentMethod: body.paymentMethod, date: body.date, description: body.description ?? null, category };
       if (shift) shift.expectedCashMinor = String(BigInt(shift.expectedCashMinor) - BigInt(body.amountMinor));
       expenses.set(body.operationId, expense);
       return send(response, 201, expense);
     }
   }
-  if (request.method === 'GET' && path === `/stores/${store.id}/finance/cash-shifts`) return send(response, 200, page([...shifts.values()]));
+  if (request.method === 'GET' && path === `/stores/${store.id}/finance/cash-shifts`) return send(response, 200, page([...shifts.values()].reverse()));
+  if (request.method === 'GET' && path === `/stores/${store.id}/finance/cash-shifts/last-closed`) {
+    const previous = [...shifts.values()].reverse().find(shift => shift.status === 'CLOSED' && shift.deviceId === url.searchParams.get('deviceId'));
+    return send(response, 200, previous ? { id: previous.id, closedAt: previous.closedAt, closingCashMinor: previous.closingCashMinor } : null);
+  }
+  const shiftReportRoute = path.match(/^\/stores\/demo-store\/finance\/cash-shifts\/([^/]+)\/report$/);
+  if (request.method === 'GET' && shiftReportRoute) {
+    const shift = shifts.get(shiftReportRoute[1]);
+    if (!canDemo('finance.cash_view')) return error(response, 403, 'Недостаточно прав');
+    return shift ? send(response, 200, demoShiftReport(shift)) : error(response, 404, 'Смена не найдена');
+  }
   if (request.method === 'POST' && path === `/stores/${store.id}/finance/cash-shifts`) {
+    if (!canDemo('finance.cash')) return error(response, 403, 'Недостаточно прав');
     if (!/^\d+$/.test(body.openingCashMinor ?? '')) return error(response, 400, 'Некорректная начальная наличность');
-    const shift = { id: randomUUID(), deviceId: body.deviceId, status: 'OPEN', openingCashMinor: body.openingCashMinor, expectedCashMinor: body.openingCashMinor, actualCashMinor: null, openedAt: new Date().toISOString() };
+    if ([...shifts.values()].some(shift => shift.deviceId === body.deviceId && shift.status === 'OPEN')) return error(response, 409, 'На этой кассе уже есть открытая смена');
+    const previous = [...shifts.values()].reverse().find(shift => shift.deviceId === body.deviceId && shift.status === 'CLOSED');
+    const openingVarianceMinor = previous ? String(BigInt(body.openingCashMinor) - BigInt(previous.closingCashMinor)) : '0';
+    if (openingVarianceMinor !== '0' && !body.comment?.trim()) return error(response, 400, 'Укажите причину расхождения');
+    const shift = { id: randomUUID(), deviceId: body.deviceId, status: 'OPEN', openingCashMinor: body.openingCashMinor, openingVarianceMinor, openingComment: body.comment?.trim() || null, expectedCashMinor: body.openingCashMinor, actualCashMinor: null, openedAt: new Date().toISOString(), openedById: sessionEmployee.id, openedBy: sessionEmployee.name, closedAt: null, closedBy: null, closingCashMinor: null, closingVarianceMinor: '0', closingComment: null };
     shifts.set(shift.id, shift);
     return send(response, 201, shift);
   }
@@ -402,17 +441,32 @@ const server = createServer(async (request, response) => {
     const delta = body.type === 'WITHDRAWAL' ? -amount : amount;
     if (BigInt(shift.expectedCashMinor) + delta < 0n) return error(response, 409, 'В кассе недостаточно наличных');
     shift.expectedCashMinor = String(BigInt(shift.expectedCashMinor) + delta);
-    const record = { id: randomUUID(), operationId: body.operationId, type: body.type, amountMinor: body.amountMinor, comment: body.comment, createdAt: new Date().toISOString() };
+    const record = { id: randomUUID(), operationId: body.operationId, cashShiftId: shift.id, type: body.type, amountMinor: String(delta), sourceType: 'MANUAL', comment: body.comment ?? null, employee: sessionEmployee.name, createdAt: new Date().toISOString() };
     cashOperations.set(body.operationId, record);
     return send(response, 201, record);
   }
   const closeShift = path.match(/^\/stores\/demo-store\/finance\/cash-shifts\/([^/]+)\/close$/);
   if (request.method === 'POST' && closeShift) {
+    if (!canDemo('finance.cash')) return error(response, 403, 'Недостаточно прав');
     const shift = shifts.get(closeShift[1]);
     if (!shift) return error(response, 404, 'Смена не найдена');
-    if (shift.status !== 'OPEN') return error(response, 409, 'Смена уже закрыта');
     if (!/^\d+$/.test(body.actualCashMinor ?? '')) return error(response, 400, 'Укажите фактическую наличность');
+    if (String(body.rewardPayoutMinor ?? '0') !== '0') return error(response, 409, 'В демо вознаграждение равно нулю. Обновите отчёт смены.');
+    const comment = body.comment?.trim() || null;
+    if (shift.status !== 'OPEN') return shift.closedById === sessionEmployee.id && shift.actualCashMinor === body.actualCashMinor && shift.closingComment === comment ? send(response, 200, shift) : error(response, 409, 'Смена уже закрыта');
+    const variance = BigInt(body.actualCashMinor) - BigInt(shift.expectedCashMinor);
+    if (variance !== 0n && !comment) return error(response, 400, 'Укажите причину расхождения');
+    if (variance !== 0n) {
+      const operationId = `close:${shift.id}`;
+      cashOperations.set(operationId, { id: randomUUID(), operationId, cashShiftId: shift.id, type: 'CORRECTION', sourceType: 'SHIFT_CLOSE_VARIANCE', amountMinor: String(variance), comment, employee: sessionEmployee.name, createdAt: new Date().toISOString() });
+    }
     shift.actualCashMinor = body.actualCashMinor;
+    shift.closingCashMinor = body.actualCashMinor;
+    shift.closingVarianceMinor = String(variance);
+    shift.closingComment = comment;
+    shift.expectedCashMinor = body.actualCashMinor;
+    shift.closedById = sessionEmployee.id;
+    shift.closedBy = sessionEmployee.name;
     shift.status = 'CLOSED';
     shift.closedAt = new Date().toISOString();
     return send(response, 200, shift);
@@ -435,7 +489,10 @@ const server = createServer(async (request, response) => {
     const amount = BigInt(body.amountMinor ?? '0');
     const method = methods.find(value => value.id === body.paymentMethodId && !['DEBT', 'BONUS'].includes(value.kind));
     if (!method || amount <= 0n || amount > BigInt(customer.debtBalanceMinor)) return error(response, 400, 'Некорректное погашение долга');
-    const payment = { id: randomUUID(), operationId: body.operationId, customerId: customer.id, amountMinor: String(amount), createdAt: new Date().toISOString(), paymentMethod: method, employee: { name: sessionEmployee.name } };
+    const shift = method.kind === 'CASH' ? shifts.get(body.cashShiftId) : null;
+    if (method.kind === 'CASH' && (!shift || shift.status !== 'OPEN')) return error(response, 409, 'Кассовая смена не найдена');
+    const payment = { id: randomUUID(), operationId: body.operationId, cashShiftId: shift?.id ?? null, customerId: customer.id, amountMinor: String(amount), createdAt: new Date().toISOString(), paymentMethod: method, employee: { name: sessionEmployee.name } };
+    if (shift) shift.expectedCashMinor = String(BigInt(shift.expectedCashMinor) + amount);
     customer.debtBalanceMinor = String(BigInt(customer.debtBalanceMinor) - amount);
     customerPayments.set(body.operationId, payment);
     customerDebtEntries.unshift({ id: randomUUID(), customerId: customer.id, type: 'PAYMENT', amountMinor: String(-amount), createdAt: payment.createdAt, sale: null, customerPayment: { paymentMethod: { name: method.name } } });
@@ -580,6 +637,7 @@ const server = createServer(async (request, response) => {
     const categoryId = url.searchParams.get('categoryId');
     return send(response, 200, page(products.filter(product => `${product.name} ${product.sku} ${product.barcodes.map(code => code.value).join(' ')}`.toLocaleLowerCase('ru').includes(search) && (!brandId || (product.brandId ?? brands[0].id) === brandId) && (!categoryId || (product.categoryId ?? categories[0].id) === categoryId)).map(catalogProduct)));
   }
+  if (request.method === 'GET' && path === `/stores/${store.id}/pos-products/revision`) return send(response, 200, { revision: JSON.stringify(products) });
   if (request.method === 'GET' && path === `/stores/${store.id}/pos-products/categories`) return send(response, 200, categories.map(({ id, name }) => ({ id, name })));
   if (request.method === 'GET' && path === `/stores/${store.id}/pos-products`) {
     const search = (url.searchParams.get('search') ?? '').toLocaleLowerCase('ru');
@@ -623,7 +681,7 @@ const server = createServer(async (request, response) => {
   const barcode = path.match(/^\/products\/lookup\/barcode\/(.+)$/);
   if (request.method === 'GET' && barcode) {
     const product = products.find(item => item.barcodes.some(code => code.value === decodeURIComponent(barcode[1])));
-    return product ? send(response, 200, product) : error(response, 404, 'Штрихкод не найден');
+    return send(response, 200, page(product ? [product] : []));
   }
   const settings = path.match(/^\/stores\/demo-store\/products\/([^/]+)\/settings$/);
   if (request.method === 'GET' && settings) {
@@ -720,7 +778,8 @@ const server = createServer(async (request, response) => {
     for (const part of giftParts) giftCards.get(giftCode(part.reference)).balanceMinor -= BigInt(part.amountMinor);
     for (const item of items) products.find(product => product.sku === item.product.sku).quantity -= item.quantity;
     if (cashShift) cashShift.expectedCashMinor = String(BigInt(cashShift.expectedCashMinor) + cashMinor);
-    const sale = { id: randomUUID(), number: `DEMO-${String(saleNumber++).padStart(4, '0')}`, status: 'COMPLETED', returns: [], totalMinor: String(total), discountMinor: String(items.reduce((sum, item) => sum + BigInt(item.discountMinor), 0n)), createdAt: new Date().toISOString(), store: { ...store, address: 'Тестовый адрес', phone: null }, employee: { name: 'Демо' }, items, payments: (body.payments ?? []).map(payment => ({ id: randomUUID(), amountMinor: payment.amountMinor, paymentMethod: methods.find(method => method.id === payment.paymentMethodId) })), customer: saleCustomer };
+    const reportShift = cashShift ?? [...shifts.values()].find(shift => shift.deviceId === body.deviceId && shift.status === 'OPEN');
+    const sale = { id: randomUUID(), number: `DEMO-${String(saleNumber++).padStart(4, '0')}`, deviceId: body.deviceId, cashShiftId: reportShift?.id ?? null, status: 'COMPLETED', returns: [], totalMinor: String(total), discountMinor: String(items.reduce((sum, item) => sum + BigInt(item.discountMinor), 0n)), createdAt: new Date().toISOString(), store: { ...store, address: 'Тестовый адрес', phone: null }, employee: { name: sessionEmployee.name }, items, payments: (body.payments ?? []).map(payment => ({ id: randomUUID(), amountMinor: payment.amountMinor, paymentMethod: methods.find(method => method.id === payment.paymentMethodId) })), customer: saleCustomer };
     if (sale.customer) { sale.customer.totalSpentMinor = String(BigInt(sale.customer.totalSpentMinor) + total); sale.customer.ordersCount += 1; sale.customer.debtBalanceMinor = String(BigInt(sale.customer.debtBalanceMinor) + debtMinor); updateAverage(sale.customer); }
     if (bonusMinor > 0n) {
       saleCustomer.bonusBalanceMinor = String(BigInt(saleCustomer.bonusBalanceMinor) - bonusMinor);

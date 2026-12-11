@@ -157,7 +157,7 @@ export default function ProductsPage() {
     const timer = window.setTimeout(() => {
       setAppliedSearch(search.trim());
       setPage(1);
-    }, 300);
+    }, 150);
     return () => window.clearTimeout(timer);
   }, [search]);
   useEffect(() => {
@@ -303,7 +303,8 @@ export default function ProductsPage() {
               aria-label="Поиск товаров"
               enterKeyHint="search"
               autoComplete="off"
-              placeholder="Название, артикул или штрихкод"
+              spellCheck={false}
+              placeholder="Часть названия, бренд, артикул или штрихкод"
               value={search}
               onChange={(event) => setSearch(event.target.value)}
             />

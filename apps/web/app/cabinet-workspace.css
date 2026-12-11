@@ -64,8 +64,9 @@
 .crm-breadcrumb small { color: var(--ks-color-ink); font-size: 12px; }
 .crm-breadcrumb strong { font-size: 14px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .crm-topbar-actions { flex-shrink: 0; gap: 14px; }
+.crm-pos-launch-error { position: fixed; top: 68px; right: 12px; z-index: 50; display: flex; align-items: center; gap: 8px; max-width: min(420px, calc(100vw - 24px)); padding: 12px; border: 1px solid var(--ks-color-border-brand); border-radius: 12px; background: var(--ks-color-surface); color: var(--ks-color-ink); font-size: 14px; box-shadow: 0 8px 30px #29204420; }
 .crm-topbar-avatar { width: 32px; height: 32px; margin-left: 0; border-radius: 50%; }
-.crm-pos-download { display: inline-flex; align-items: center; gap: 7px; padding: 7px 12px; background: var(--ks-color-surface); color: var(--ks-color-ink); font-size: 12px; border-radius: 3px; text-decoration: none; }
+.crm-pos-download, .crm-pos-web { display: inline-flex; align-items: center; gap: 7px; padding: 7px 12px; background: var(--ks-color-surface); color: var(--ks-color-ink); font-size: 12px; border-radius: 3px; text-decoration: none; }
 .crm-notification-link { color: var(--ks-color-ink); }
 .crm-main { max-width: none; padding: 20px 20px 48px; margin: 0; }
 .crm-page-head { margin-bottom: 16px; gap: 16px; }
@@ -171,10 +172,10 @@
   .crm-sidebar { position: fixed; width: min(288px, 86vw); height: 100dvh; z-index: 30; }
   .crm-topbar { height: 56px; padding: 0 12px; gap: 10px; }
   .crm-menu-button { display: flex; align-items: center; }
-  .crm-breadcrumb small, .crm-pos-download span { display: none; }
+  .crm-breadcrumb small, .crm-pos-download span, .crm-pos-web span { display: none; }
   .crm-breadcrumb strong { font-size: 13px; }
   .crm-topbar-actions { gap: 8px; }
-  .crm-pos-download { padding: 7px; }
+  .crm-pos-download, .crm-pos-web { padding: 7px; }
   .crm-main { padding: 18px 12px 40px; }
   .crm-dashboard-hero { display: block; }
   .crm-dashboard-hero .crm-metrics { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); border-right: 0; }

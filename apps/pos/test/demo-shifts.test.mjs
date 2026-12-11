@@ -1,0 +1,48 @@
+import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import { once } from 'node:events';
+import { createServer } from 'node:net';
+import { fileURLToPath } from 'node:url';
+import test from 'node:test';
+
+test('demo shift report supports closing, retry and the next opening balance', { timeout: 15_000 }, async t => {
+  const reservation = createServer();
+  reservation.listen(0, '127.0.0.1');
+  await once(reservation, 'listening');
+  const port = reservation.address().port;
+  await new Promise(resolve => reservation.close(resolve));
+  const server = spawn(process.execPath, [fileURLToPath(new URL('../demo-server.mjs', import.meta.url))], { env: { ...process.env, KOREACRM_DEMO_PORT: String(port) }, stdio: ['ignore', 'pipe', 'pipe'] });
+  t.after(() => server.kill());
+  await Promise.race([once(server.stdout, 'data'), once(server, 'exit').then(([code]) => { throw new Error(`Demo exited: ${code}`); })]);
+  const call = async (path, body) => {
+    const response = await fetch(`http://127.0.0.1:${port}${path}`, { method: body ? 'POST' : 'GET', headers: { Authorization: 'Bearer demo-local-token', ...(body ? { 'Content-Type': 'application/json' } : {}) }, ...(body ? { body: JSON.stringify(body) } : {}) });
+    return { status: response.status, data: await response.json() };
+  };
+  const root = '/stores/demo-store/finance/cash-shifts';
+  const first = await call(root, { deviceId: 'test-phone', openingCashMinor: '10000' });
+  assert.equal(first.status, 201);
+  assert.equal((await call(`${root}/last-closed?deviceId=test-phone`)).data, null);
+  const sale = await call('/stores/demo-store/sales', { operationId: 'test-sale', deviceId: 'test-phone', cashShiftId: first.data.id, items: [{ productId: 'demo-cream', quantity: 1, discountMinor: '0' }], payments: [{ paymentMethodId: 'demo-cash', amountMinor: '129000' }] });
+  assert.equal(sale.status, 201);
+  const report = (await call(`${root}/${first.data.id}/report`)).data;
+  assert.equal(report.shift.status, 'OPEN');
+  assert.equal(report.sales.count, 1);
+  assert.equal(report.sales.totalMinor, '129000');
+  assert.equal(report.cash.expectedMinor, '139000');
+  assert.equal(report.reward.payableMinor, '0');
+  const closing = { actualCashMinor: '138900', rewardPayoutMinor: '0' };
+  assert.equal((await call(`${root}/${first.data.id}/close`, closing)).status, 400);
+  closing.comment = 'Проверка расхождения';
+  assert.equal((await call(`${root}/${first.data.id}/close`, closing)).status, 200);
+  assert.equal((await call(`${root}/${first.data.id}/close`, closing)).status, 200);
+  const closed = (await call(`${root}/${first.data.id}/report`)).data;
+  assert.equal(closed.shift.status, 'CLOSED');
+  assert.equal(closed.shift.closingVarianceMinor, '-100');
+  assert.equal(closed.operations.filter(operation => operation.sourceType === 'SHIFT_CLOSE_VARIANCE').length, 1);
+  const previous = (await call(`${root}/last-closed?deviceId=test-phone`)).data;
+  assert.equal(previous.closingCashMinor, '138900');
+  const next = await call(root, { deviceId: 'test-phone', openingCashMinor: previous.closingCashMinor });
+  assert.equal(next.status, 201);
+  assert.equal(next.data.openingVarianceMinor, '0');
+  assert.equal((await call(`${root}/${next.data.id}/report`)).data.sales.count, 0);
+});

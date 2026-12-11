@@ -1,4 +1,6 @@
+import { desktopAutofocus } from './mobile-layout';
 import { useState } from 'react';
+import { CameraScanDialog } from './camera-scan-dialog';
 import { MoneyInput } from '@koreacrm/ui';
 import type { PosCustomer, PosPaymentMethod } from '@koreacrm/types';
 import { formatMinor } from './calculations';
@@ -45,6 +47,7 @@ export function PaymentScreen({ totals, methods, onLookupGiftCard, customer, shi
   const [terminal, setTerminal] = useState<{ amount: bigint } | null>(null);
   const [rrn, setRrn] = useState(''), [last4, setLast4] = useState('');
   const [error, setError] = useState('');
+  const [giftCamera, setGiftCamera] = useState(false);
   const [giftCode, setGiftCode] = useState(''), [giftCard, setGiftCard] = useState<GiftCardLookup | null>(null), [giftChecking, setGiftChecking] = useState(false);
   const method = methods.find(value => value.id === methodId);
   const value = /^\d+$/.test(amount) ? BigInt(amount) : 0n;
@@ -71,8 +74,8 @@ export function PaymentScreen({ totals, methods, onLookupGiftCard, customer, shi
     setAmount(left.toString());
     if (left === 0n) onComplete(result.parts, nextChange, print, comment.trim());
   }
-  async function checkGiftCard() {
-    const code = giftCode.trim();
+  async function checkGiftCard(scannedCode?: string) {
+    const code = (scannedCode ?? giftCode).trim();
     if (!code) { setError('Отсканируйте QR-код гифт-карты или введите её номер.'); return; }
     setGiftChecking(true); setError('');
     try {
@@ -126,9 +129,10 @@ export function PaymentScreen({ totals, methods, onLookupGiftCard, customer, shi
         <h2>Принять оплату</h2>
         <div className="cs-pay-customer">{customer ? <><span className="cs-avatar is-cyan">{initials(customer)}</span><span><strong>{customer.firstName} {customer.lastName ?? ''}</strong>{debtBefore > 0n && <small className="cs-orange">Долг {formatMinor(debtBefore)}смн.</small>}</span></> : <><span className="cs-avatar is-cyan"><Icon name="person" size={20} /></span><span><strong>Розничный покупатель</strong></span></>}<button type="button" className="cs-small-button" onClick={onChangeCustomer} disabled={busy || accepted > 0n}>ИЗМЕНИТЬ</button></div>
         <div className="cs-methods" role="radiogroup" aria-label="Способ оплаты">{methods.map(item => <button type="button" role="radio" key={item.id} aria-checked={item.id === methodId} className={item.id === methodId ? 'is-on' : ''} onClick={() => { setMethodId(item.id); setError(''); setAmount(remaining.toString()); setGiftCard(null); setGiftCode(''); }} disabled={busy}><span className="cs-method-tile"><Icon name={methodIcon(item.kind)} size={30} /></span><small>{item.name}</small></button>)}</div>
-        {method?.kind === 'GIFT_CARD' && <label className="cs-outlined"><span>QR-код гифт-карты</span><input autoFocus autoComplete="off" spellCheck={false} placeholder="Отсканируйте или введите GC-XXXX-XXXX-XXXX" value={giftCode} onChange={event => { setGiftCode(event.target.value); setGiftCard(null); setError(''); }} disabled={busy || giftChecking} /></label>}
+        {method?.kind === 'GIFT_CARD' && <button type="button" className="cs-outline-button cs-gift-camera" disabled={busy || giftChecking} onClick={() => setGiftCamera(true)}><Icon name="camera" size={22} /> Сканировать QR камерой</button>}
+        {method?.kind === 'GIFT_CARD' && <label className="cs-outlined"><span>QR-код гифт-карты</span><input autoFocus={desktopAutofocus()} autoComplete="off" spellCheck={false} placeholder="Отсканируйте или введите GC-XXXX-XXXX-XXXX" value={giftCode} onChange={event => { setGiftCode(event.target.value); setGiftCard(null); setError(''); }} disabled={busy || giftChecking} /></label>}
         {method?.kind === 'GIFT_CARD' && giftCard && <p className="cs-caption">Баланс карты {giftCard.code}: {formatMinor(BigInt(giftCard.balanceMinor))} смн.</p>}
-        <label className="cs-outlined"><span>Сумма</span><MoneyInput autoFocus={method?.kind !== 'GIFT_CARD'} valueMinor={amount} onMinorChange={next => { setAmount(next); setError(''); }} disabled={busy} /></label>
+        <label className="cs-outlined"><span>Сумма</span><MoneyInput autoFocus={desktopAutofocus() && method?.kind !== 'GIFT_CARD'} valueMinor={amount} onMinorChange={next => { setAmount(next); setError(''); }} disabled={busy} /></label>
         {method?.kind === 'CASH' && remaining > 0n && <><p className="cs-subtitle">Варианты оплаты наличными</p><div className="cs-bills">{cashOptions(remaining).map(option => <button type="button" key={option.toString()} className={option.toString() === amount ? 'is-on' : ''} onClick={() => setAmount(option.toString())} disabled={busy}>{whole(option)}</button>)}</div></>}
         {method?.kind === 'DEBT' && customer && <div className="cs-debt-box"><span>Общий долг составит:</span><strong>{formatMinor(debtAfter)}смн.</strong></div>}
         {method?.kind === 'BONUS' && customer && <p className="cs-caption">Доступно бонусов: {formatMinor(BigInt(customer.bonusBalanceMinor ?? '0') - bonusUsed)}</p>}
@@ -136,6 +140,7 @@ export function PaymentScreen({ totals, methods, onLookupGiftCard, customer, shi
         <button type="button" className={`cs-pay-accept ${method?.kind === 'DEBT' ? 'is-accent' : ''}`} onClick={accept} disabled={busy}>{label}{method?.kind !== 'CARD' && method?.kind !== 'DEBT' && <Kbd>ENTER</Kbd>}</button>
       </section>
     </div>
+    {giftCamera && <CameraScanDialog purpose="gift" onDetected={code => { setGiftCamera(false); setGiftCode(code); void checkGiftCard(code); }} onClose={() => setGiftCamera(false)} />}
     {terminal && <Modal title="Примите оплату через терминал" className="is-round" onClose={() => setTerminal(null)} action={{ label: 'УСПЕШНО', onClick: () => { add({ methodId: method!.id, kind: method!.kind, name: method!.name, amountMinor: terminal.amount, reference: cardReference(rrn, last4) }); setTerminal(null); setRrn(''); setLast4(''); } }}>
       <div className="cs-terminal"><strong>{formatMinor(terminal.amount)}смн.</strong><Icon name="terminal" size={96} /></div>
       <div className="cs-two"><label className="cs-outlined"><span>RRN</span><input inputMode="numeric" maxLength={12} value={rrn} onChange={event => setRrn(event.target.value.replace(/\D/g, ''))} placeholder="необязательно" /></label><label className="cs-outlined"><span>4 цифры карты</span><input inputMode="numeric" maxLength={4} value={last4} onChange={event => setLast4(event.target.value.replace(/\D/g, ''))} placeholder="необязательно" /></label></div>
@@ -159,7 +164,7 @@ export function SaleSuccess({ totals, methods, parts, change, onPrint, onClose }
       </div>
       <div className="cs-change"><span>СДАЧА:</span><strong>{formatMinor(change)}смн.</strong></div>
       {onPrint && <button type="button" className="cs-text-button cs-success-print" onClick={onPrint}><Icon name="print" size={20} /> ПЕЧАТЬ ЧЕКА</button>}
-      <button type="button" className="cs-outline-button" onClick={onClose} autoFocus>ЗАКРЫТЬ <Kbd>ENTER</Kbd></button>
+      <button type="button" className="cs-outline-button" onClick={onClose} autoFocus={desktopAutofocus()}>ЗАКРЫТЬ <Kbd>ENTER</Kbd></button>
     </section>
   </div>;
 }

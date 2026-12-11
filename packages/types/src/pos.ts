@@ -1,5 +1,5 @@
 export type PosStore = { id: string; name: string; code: string };
-export type PosProduct = { id: string; name: string; sku: string; brandId: string | null; categoryId: string | null; status: string; barcodes: { value: string }[] };
+export type PosProduct = { id: string; name: string; sku: string; brandId: string | null; brandName?: string | null; categoryId: string | null; status: string; barcodes: { value: string }[] };
 export type PosStock = { productId: string; quantity: number; reservedQuantity: number };
 export type PosSettings = { active: boolean; priceMinor: number | null } | null;
 export type PosCustomer = { id: string; firstName: string; lastName: string | null; phone: string; discountPercent: string; bonusBalanceMinor: string; debtBalanceMinor?: string };
@@ -20,3 +20,7 @@ export type PosShiftReport = {
   operations: { id: string; type: PosCashOperationType; amountMinor: string; sourceType: string; comment: string | null; createdAt: string; employee: string }[];
 };
 export type PosPage<T> = { items: T[]; total: number; page: number; limit: number };
+export type WebPosContext = {
+  stores: (PosStore & { hasOpenShift: boolean; hasOwnOpenShift: boolean })[];
+  selectedStoreId: string | null;
+};

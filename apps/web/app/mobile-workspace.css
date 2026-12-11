@@ -45,7 +45,7 @@
   .crm-shell .crm-breadcrumb strong { display: block; font-size: 13px; }
   .crm-shell .crm-topbar-actions { gap: 4px; flex: 0 0 auto; }
   .crm-shell .crm-topbar-actions :is(a, button) { display: inline-flex; align-items: center; justify-content: center; width: 44px; min-width: 44px; height: 44px; padding: 0; }
-  .crm-shell .crm-pos-download span { display: none; }
+  .crm-shell :is(.crm-pos-download, .crm-pos-web) span { display: none; }
   .crm-shell .crm-topbar-avatar { margin: 0; font-size: 14px; }
   .crm-shell .crm-sidebar { width: min(300px, calc(100vw - 40px)); height: 100dvh; max-height: 100dvh; }
   .crm-shell .crm-sidebar nav { min-height: 0; overflow-y: auto; overscroll-behavior: contain; }

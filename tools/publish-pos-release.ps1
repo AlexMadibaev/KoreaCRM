@@ -30,6 +30,7 @@ $tempDir = Join-Path ([IO.Path]::GetTempPath()) ('koreacrm-pos-release-' + [guid
 New-Item -ItemType Directory -Path $tempDir | Out-Null
 $stableInstaller = Join-Path $tempDir 'KoreaCRM-POS-setup.exe'
 $manifest = Join-Path $tempDir 'latest.json'
+$publicKeyFile = Join-Path $tempDir 'pos.key.pub'
 try {
   Copy-Item -LiteralPath $installer -Destination $stableInstaller
   if ($ExistingRelease) {
@@ -50,6 +51,9 @@ try {
         }
       } | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $manifest -Encoding Ascii
       $assets += $manifest
+      $assets += "$installer.sig"
+      $config.plugins.updater.pubkey | Set-Content -LiteralPath $publicKeyFile -Encoding Ascii
+      $assets += $publicKeyFile
     }
     & gh release create $Tag @assets --repo $repo --target $commit --title $Title --notes-file $notes --draft
     if ($LASTEXITCODE -ne 0) { throw 'Release creation failed; check its draft before retrying' }
@@ -60,5 +64,6 @@ try {
 } finally {
   if (Test-Path -LiteralPath $stableInstaller) { Remove-Item -LiteralPath $stableInstaller }
   if (Test-Path -LiteralPath $manifest) { Remove-Item -LiteralPath $manifest }
+  if (Test-Path -LiteralPath $publicKeyFile) { Remove-Item -LiteralPath $publicKeyFile }
   Remove-Item -LiteralPath $tempDir
 }
