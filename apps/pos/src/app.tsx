@@ -1,5 +1,5 @@
 import { usePosUpdate } from './pos-update';
-import { normalizeCashierCode } from './cashier-code-input';
+import { createCashierCodeAttemptGate, isCashierCode, normalizeCashierCode } from './cashier-code-input';
 import { getVersion } from '@tauri-apps/api/app';
 import { defaultIdleSeconds, PosIdleWarning, usePosIdle, validIdleSeconds } from './pos-idle';
 import { version as appVersion } from '../src-tauri/tauri.conf.json';
@@ -184,6 +184,9 @@ export function App({ cabinetLaunch }: { cabinetLaunch?: CabinetPosBoot } = {}) 
   const [receipt, setReceipt] = useState<PosSale | null>(null), [pending, setPending] = useState<PendingSale | null>(() => { try { const saved = localStorage.getItem(pendingKey); return saved ? JSON.parse(saved) as PendingSale : null; } catch { return null; } });
   const [error, setError] = useState(''), [busy, setBusy] = useState(false), [printerHost, setPrinterHost] = useState(() => localStorage.getItem('koreacrm-pos-printer-host') ?? '');
   const searchRef = useRef<HTMLInputElement>(null), scanRef = useRef<HTMLInputElement>(null);
+  const codeSignInBusy = useRef(false);
+  const codeAttempts = useRef(createCashierCodeAttemptGate());
+  const codeSignIn = useRef<(code: string) => void>(() => undefined);
   function focusSearch() { if (!mobile) searchRef.current?.focus(); }
   useEffect(() => { if (!signedIn && loginMode === 'scan' && desktopAutofocus()) scanRef.current?.focus(); }, [signedIn, loginMode]);
   const can = (permission: string) => permissions.includes(permission);
@@ -427,10 +430,13 @@ export function App({ cabinetLaunch }: { cabinetLaunch?: CabinetPosBoot } = {}) 
     finally { setBusy(false); }
   }
   async function authenticateCode(code: string) {
+    if (codeSignInBusy.current) return;
+    codeSignInBusy.current = true;
     code = normalizeCashierCode(code.trim());
+    codeAttempts.current.markAttempt(code);
     setBusy(true); setError('');
     try {
-      if (!/^(?:KCRM1:[A-Za-z0-9_-]{43}|[0-9]{13})$/.test(code)) throw new Error('Сканируйте QR-код или штрихкод кассира.');
+      if (!isCashierCode(code)) throw new Error('Код считан не полностью. Повторите сканирование QR-кода или штрихкода кассира.');
       if (!storeConnection) throw new Error('Сначала введите код магазина.');
       const normalizedApiUrl = normalizeServerUrl(apiUrl);
       if (offlineNetwork) throw new TypeError('No internet connection');
@@ -449,9 +455,19 @@ export function App({ cabinetLaunch }: { cabinetLaunch?: CabinetPosBoot } = {}) 
         } catch (offlineFailure) { setError(message(offlineFailure)); }
       } else { if (connectionFailed(caught) || (caught instanceof Error && caught.message.startsWith('Укажите адрес магазина'))) setConnectionOpen(true); setError(loginError(caught, true)); }
     }
-    finally { setBusy(false); }
+    finally { codeSignInBusy.current = false; setBusy(false); }
   }
-  function signInWithCode(event: FormEvent) { event.preventDefault(); void authenticateCode(scanCode); }
+  function signInWithCode(event: FormEvent) { event.preventDefault(); void authenticateCode(scanRef.current?.value ?? scanCode); }
+  useEffect(() => { codeSignIn.current = code => { void authenticateCode(code); }; });
+  useEffect(() => { codeAttempts.current.inputChanged(scanCode); }, [scanCode]);
+  useEffect(() => {
+    if (signedIn || loginMode !== 'scan' || busy || cameraOpen || showSignup || passwordContext || !storeConnection || !isCashierCode(scanCode)) return;
+    const timer = window.setTimeout(() => {
+      const code = scanRef.current?.value ?? scanCode;
+      if (codeAttempts.current.claimAutomatic(code)) codeSignIn.current(code);
+    }, 250);
+    return () => window.clearTimeout(timer);
+  }, [signedIn, loginMode, busy, cameraOpen, showSignup, passwordContext, storeConnection, scanCode]);
   const cameraDetected = useCallback((code: string) => { setCameraOpen(false); setScanCode(code); void authenticateCode(code); }, [client, apiUrl, pending, storeConnection?.id, storeConnection?.code]);
   function signOut() {
     void client.logout().catch(() => undefined);
@@ -491,7 +507,11 @@ export function App({ cabinetLaunch }: { cabinetLaunch?: CabinetPosBoot } = {}) 
     setQueueEntries([]);
     setQueueNotice('');
     setError('');
-    setLoginMode('scan');
+    // Signing out (including idle logout) must never require a cashier badge.
+    setLoginMode('password');
+    setCameraOpen(false);
+    setPasswordContext(null);
+    setPasswordStoreId('');
     setBusy(false);
   }
 
