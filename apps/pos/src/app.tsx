@@ -9,7 +9,7 @@ import { lookupBarcode } from './barcode-lookup';
 import { createScannerInput } from './scanner-input';
 import { invoke } from '@tauri-apps/api/core';
 import { Button } from '@koreacrm/ui';
-import type { PosCustomer, PosPage, PosPaymentMethod, PosProduct, PosSale, PosSettings, PosShift, PosStock, PosStore } from '@koreacrm/types';
+import type { PosCustomer, PosPage, PosPaymentMethod, PosProduct, PosSale, PosSettings, PosShift, PosStock, PosStore, PosPasswordContext } from '@koreacrm/types';
 import { calculateCartWithDiscount, discountBasisPoints, formatMinor, validatePayments } from './calculations';
 import { loyaltyPercent, usesNewRules, type LoyaltySettings } from './loyalty';
 import { buildEscPosReceipt } from './escpos';
@@ -113,10 +113,13 @@ export function App({ cabinetLaunch }: { cabinetLaunch?: CabinetPosBoot } = {}) 
     if (cabinetLaunch) return cabinetLaunch.deviceId;
     const server = localStorage.getItem(apiUrlKey) ?? defaultApiUrl;
     const connected = readStoreConnection(localStorage, server);
-    if (import.meta.env.VITE_MOBILE_POS === 'true' && connected) return webPosDeviceId(localStorage, server, connected.id, () => crypto.randomUUID());
     const saved = localStorage.getItem(deviceKey);
+    if (import.meta.env.VITE_MOBILE_POS === 'true' && connected) {
+      const scoped = webPosDeviceId(localStorage, server, connected.id, () => saved?.startsWith('POS-WEB-') ? saved.slice(8) : crypto.randomUUID());
+      localStorage.setItem(deviceKey, scoped); return scoped;
+    }
     if (saved) return saved;
-    const created = `POS-${crypto.randomUUID()}`; localStorage.setItem(deviceKey, created); return created;
+    const created = import.meta.env.VITE_MOBILE_POS === 'true' ? connected ? webPosDeviceId(localStorage, server, connected.id, () => crypto.randomUUID()) : `POS-WEB-${crypto.randomUUID()}` : `POS-${crypto.randomUUID()}`; localStorage.setItem(deviceKey, created); return created;
   });
   const [apiUrl, setApiUrl] = useState(() => {
     const saved = cabinetLaunch?.apiUrl ?? localStorage.getItem(apiUrlKey) ?? defaultApiUrl;
@@ -124,8 +127,8 @@ export function App({ cabinetLaunch }: { cabinetLaunch?: CabinetPosBoot } = {}) 
   });
   const [connectionOpen, setConnectionOpen] = useState(() => !localStorage.getItem(apiUrlKey));
   const [storeConnection, setStoreConnection] = useState<PosStore | null>(() => cabinetLaunch?.store ?? readStoreConnection(localStorage, localStorage.getItem(apiUrlKey) ?? defaultApiUrl));
-  const [storeCode, setStoreCode] = useState('');
-  const [setupRequested, setSetupRequested] = useState(false);
+  const [passwordContext, setPasswordContext] = useState<PosPasswordContext | null>(null);
+  const [passwordStoreId, setPasswordStoreId] = useState('');
   const [showSignup, setShowSignup] = useState(false);
   const clientBaseUrl = useMemo(() => {
     let baseUrl = apiUrl.trim().replace(/\/+$/, '');
@@ -134,7 +137,7 @@ export function App({ cabinetLaunch }: { cabinetLaunch?: CabinetPosBoot } = {}) 
   }, [apiUrl]);
   const [sessionNumber, setSessionNumber] = useState(0);
   const client = useMemo(() => cabinetLaunch && sessionNumber === 0 && clientBaseUrl === cabinetLaunch.apiUrl ? cabinetLaunch.client : createApiClient(clientBaseUrl, deviceId), [clientBaseUrl, deviceId, sessionNumber, cabinetLaunch]);
-  useEffect(() => { const saved = cabinetLaunch && sessionNumber === 0 && clientBaseUrl === cabinetLaunch.apiUrl ? cabinetLaunch.store : readStoreConnection(localStorage, clientBaseUrl); setStoreConnection(saved); setStoreCode(saved?.code ?? ''); }, [clientBaseUrl, cabinetLaunch, sessionNumber]);
+  useEffect(() => { const saved = cabinetLaunch && sessionNumber === 0 && clientBaseUrl === cabinetLaunch.apiUrl ? cabinetLaunch.store : readStoreConnection(localStorage, clientBaseUrl); setStoreConnection(saved); }, [clientBaseUrl, cabinetLaunch, sessionNumber]);
   const [cabinetConnecting, setCabinetConnecting] = useState(Boolean(cabinetLaunch));
   const cabinetSignIn = useRef<Promise<void> | null>(null);
   const [registrationRequested, setRegistrationRequested] = useState(false);
@@ -320,20 +323,6 @@ export function App({ cabinetLaunch }: { cabinetLaunch?: CabinetPosBoot } = {}) 
     else saveParked(parked.filter(value => value.id !== id));
   }
 
-  async function connectStore(event: FormEvent) {
-    event.preventDefault(); setBusy(true); setError('');
-    try {
-      if (offlineNetwork) throw new Error('Для первой настройки кассы нужно подключение к интернету.');
-      const normalized = normalizeServerUrl(apiUrl);
-      const store = posStoreView(await client.resolvePosStore(storeCode.trim()));
-      if (pending && pending.storeId !== store.id) throw new Error('Сначала отправьте незавершённую продажу прежнего магазина.');
-      saveStoreConnection(localStorage, normalized, store);
-      localStorage.setItem(apiUrlKey, normalized);
-      setApiUrl(normalized); setStoreConnection(store); setStoreCode(store.code); setSetupRequested(false); setConnectionOpen(false);
-    } catch (caught) { setError(message(caught)); }
-    finally { setBusy(false); }
-  }
-
   async function invalidateOfflineCredential(caught: unknown, credential: string, mode: 'password' | 'scan', identityLogin: string) {
     if (!hasDesktopCache() || !(caught instanceof ApiError) || ![401, 403].includes(caught.status)) return;
     try {
@@ -345,14 +334,14 @@ export function App({ cabinetLaunch }: { cabinetLaunch?: CabinetPosBoot } = {}) 
     } catch (failure) { setCacheError(`Не удалось обновить локальные права: ${message(failure)}`); }
   }
 
-  const finishOnlineSignIn = useCallback(async (identityLogin: string, normalizedApiUrl: string, offlineCredential?: { mode: 'password' | 'scan'; value: string }) => {
+  const finishOnlineSignIn = useCallback(async (identityLogin: string, normalizedApiUrl: string, offlineCredential?: { mode: 'password' | 'scan'; value: string }, connectedStore?: PosStore) => {
       setServerReachable(true); localStorage.setItem(apiUrlKey, normalizedApiUrl); setApiUrl(normalizedApiUrl);
       const [me, available, paymentMethods, loyaltySettings] = await Promise.all([client.get<{ userId: string; name: string; login: string; primaryStoreId: string | null; permissions: string[] }>('/auth/me'), client.get<PosStore[]>('/stores'), client.get<PosPaymentMethod[]>('/sale-payment-methods?giftCards=1'), client.get<LoyaltySettings>('/loyalty/settings')]);
       setLoyalty(loyaltySettings); localStorage.setItem(`${loyaltyKey}:${normalizedApiUrl}`, JSON.stringify(loyaltySettings));
       if (!me.permissions.includes('sales.create')) throw new Error('Нет права оформлять продажи');
       const active = paymentMethods.filter(method => method.active && (method.kind !== 'BONUS' || loyaltySettings.mode === 'BONUS' && !hasDesktopCache()) && (method.kind !== 'CASH' || me.permissions.includes('finance.cash_view')));
       if (!active.length || !available.length) throw new Error('Нет доступного магазина или способа оплаты');
-      const matched = available.find(store => store.id === storeConnection?.id);
+      const matched = available.find(store => store.id === (connectedStore?.id ?? storeConnection?.id));
       const chosen = matched && posStoreView(matched);
       if (!chosen) throw new Error('Вы не назначены в магазин этой кассы. Обратитесь к администратору.');
       if (pending && pending.storeId !== chosen.id) throw new Error('Сначала отправьте незавершённую продажу прежнего магазина. Обратитесь к администратору.');
@@ -396,14 +385,31 @@ export function App({ cabinetLaunch }: { cabinetLaunch?: CabinetPosBoot } = {}) 
     setLogin(saved.login); setLoginMode(mode); setCashierName(saved.login); setUserId(saved.userId); setStoreId(saved.storeId); setStores([store]); setMethods(active); setPermissions(permissions); setShift(shift); setCustomers(customers); setDeviceReady(true); setCacheStatus(status);
     setPassword(''); setScanCode(''); setServerReachable(false); setOfflineSignedIn(true); setSignedIn(true); setQueueNotice('Вы работаете без связи. Продажи сохранятся на кассе и отправятся позже.');
   }
+  async function completePasswordSignIn(context: PosPasswordContext, chosenId: string, normalizedApiUrl = normalizeServerUrl(apiUrl)) {
+    const store = context.stores.find(value => value.id === chosenId);
+    if (!store) throw new Error('Выберите магазин, к которому у вас есть доступ.');
+    if (pending && pending.storeId !== store.id) throw new Error('Сначала отправьте незавершённую продажу прежнего магазина.');
+    await client.loginFromCabinet(context.launchToken, store.id);
+    const connected = posStoreView(store);
+    saveStoreConnection(localStorage, normalizedApiUrl, connected);
+    setStoreConnection(connected); setPasswordContext(null); setConnectionOpen(false);
+    await finishOnlineSignIn(login, normalizedApiUrl, { mode: 'password', value: password }, connected);
+  }
+  async function choosePasswordStore(event: FormEvent) {
+    event.preventDefault(); if (!passwordContext || !passwordStoreId) return;
+    setBusy(true); setError('');
+    try { await completePasswordSignIn(passwordContext, passwordStoreId); }
+    catch (caught) { setError(loginError(caught)); setPasswordContext(null); }
+    finally { setBusy(false); }
+  }
   async function signIn(event: FormEvent) {
     event.preventDefault(); setBusy(true); setError('');
     try {
-      if (!storeConnection) throw new Error('Сначала введите код магазина.');
       const normalizedApiUrl = normalizeServerUrl(apiUrl);
       if (offlineNetwork) throw new TypeError('No internet connection');
-      await client.login(login, password, storeConnection?.code);
-      await finishOnlineSignIn(login, normalizedApiUrl, { mode: 'password', value: password });
+      const context = await client.passwordPosContext(login.trim(), password);
+      if (!context.selectedStoreId) { setPasswordContext(context); setPasswordStoreId(''); return; }
+      await completePasswordSignIn(context, context.selectedStoreId, normalizedApiUrl);
     } catch (caught) {
       await invalidateOfflineCredential(caught, password, 'password', login);
       if (hasDesktopCache() && connectionFailed(caught)) {
@@ -980,26 +986,21 @@ export function App({ cabinetLaunch }: { cabinetLaunch?: CabinetPosBoot } = {}) 
     <div className="login-signup-offer"><img src={`${import.meta.env.BASE_URL}app-icon.svg`} alt="" /><h2>Подключить Korea CRM</h2><p>Перейдите на сайт и свяжитесь с нами. Поможем запустить систему для вашего магазина.</p></div>
     <a className="login-external-link" href="https://www.madibaevstudio.online/" target="_blank" rel="noopener noreferrer">Перейти на сайт <span aria-hidden="true">↗</span></a>
     <button className="login-return" type="button" onClick={() => setShowSignup(false)}>Вернуться ко входу</button>
-  </section> : !storeConnection || setupRequested ? <form onSubmit={connectStore} className="panel login-form">
+  </section> : passwordContext ? <form onSubmit={choosePasswordStore} className="panel login-form">
     <img className="login-brand-logo" src={`${import.meta.env.BASE_URL}koreacrm-logo.svg`} alt="Korea Secret" />
-    <span className="login-welcome">{storeConnection ? 'НАСТРОЙКА МАГАЗИНА' : 'ПЕРВАЯ НАСТРОЙКА'}</span>
-    <h1>{storeConnection ? 'Изменить магазин' : 'Подключить магазин'}</h1>
-    <p className="login-intro">Введите адрес сервера и ID-код магазина. Касса запомнит магазин — повторять настройку при каждом входе не нужно.</p>
-    <label>Адрес сервера<input required type="url" value={apiUrl} onChange={event => setApiUrl(event.target.value)} placeholder="https://ваш-магазин.uz/api" /></label>
-    <label>Код магазина<input required autoFocus={setupRequested && desktopAutofocus()} autoComplete="off" minLength={2} maxLength={40} value={storeCode} onChange={event => setStoreCode(event.target.value.toUpperCase())} placeholder="Например, SADBARG" /></label>
-    <p className="scan-hint">Код находится в ЛК: «Магазины» → карточка магазина → «Код подключения кассы». Код магазина и личный код кассира — разные вещи.</p>
+    <h1>Выберите магазин</h1><p className="login-intro">Показаны только магазины, к которым вам открыт доступ. Каждая касса подключается автоматически.</p>
+    <label>Магазин<select required value={passwordStoreId} onChange={event => setPasswordStoreId(event.target.value)}><option value="">Выберите магазин</option>{passwordContext.stores.map(store => <option key={store.id} value={store.id}>{posStoreView(store).name}</option>)}</select></label>
     {error && <p role="alert" className="error">{error}</p>}
-    <Button variant="primary" type="submit" disabled={busy}>{busy ? 'Проверяем магазин…' : 'Сохранить магазин'}</Button>
-    {storeConnection && <button type="button" className="connection-toggle" disabled={busy} onClick={() => { setSetupRequested(false); setError(''); }}>Отмена</button>}
-    <button className="login-signup-button" type="button" onClick={() => setShowSignup(true)}>Подключить новый магазин</button>
+    <Button variant="primary" type="submit" disabled={busy || !passwordStoreId}>Войти в магазин</Button>
+    <button type="button" className="connection-toggle" disabled={busy} onClick={() => { setPasswordContext(null); setError(''); }}>Назад ко входу</button>
   </form> : <form onSubmit={loginMode === 'scan' ? signInWithCode : signIn} className="panel login-form">
     <img className="login-brand-logo" src={`${import.meta.env.BASE_URL}koreacrm-logo.svg`} alt="Korea Secret" />
     <span className="login-welcome">ДОБРО ПОЖАЛОВАТЬ</span>
     <h1>Вход в кассу</h1>
-    <p className="login-intro"><strong>{storeConnection.name}</strong> · код магазина {storeConnection.code}<br />Войти могут сотрудники, назначенные в этот магазин.</p>
-    <button type="button" className="connection-toggle" disabled={busy} onClick={() => { setStoreCode(storeConnection.code); setSetupRequested(true); setError(''); }}>Изменить магазин</button>
-    <div className="login-modes"><button type="button" className={loginMode === 'password' ? 'selected' : ''} aria-pressed={loginMode === 'password'} onClick={() => { setCameraOpen(false); setLoginMode('password'); setError(''); }}>Логин и пароль</button><button type="button" className={loginMode === 'scan' ? 'selected' : ''} aria-pressed={loginMode === 'scan'} onClick={() => { setLoginMode('scan'); setError(''); }}>По коду</button></div>
-    <div className="connection-settings"><button type="button" className="connection-toggle" aria-expanded={connectionOpen} onClick={() => setConnectionOpen(value => !value)}>{connectionOpen ? 'Скрыть адрес магазина' : 'Изменить адрес магазина'}</button>{connectionOpen && <div className="connection-fields"><label>Адрес магазина<input required type="url" value={apiUrl} onChange={event => setApiUrl(event.target.value)} placeholder="https://ваш-магазин.uz/api" /></label><p className="scan-hint">Ссылку для кассы выдаёт администратор. Обычно её нужно ввести только один раз.</p></div>}</div>
+    <p className="login-intro">{storeConnection ? <><strong>{storeConnection.name}</strong><br /></> : null}Войдите по логину и паролю. Магазины определятся по вашему доступу, код точки не нужен.</p>
+
+    <div className="login-modes"><button type="button" className={loginMode === 'password' ? 'selected' : ''} aria-pressed={loginMode === 'password'} onClick={() => { setCameraOpen(false); setLoginMode('password'); setError(''); }}>Логин и пароль</button><button type="button" className={loginMode === 'scan' ? 'selected' : ''} aria-pressed={loginMode === 'scan'} disabled={!storeConnection} onClick={() => { setLoginMode('scan'); setError(''); }}>По коду</button></div>
+    <div className="connection-settings"><button type="button" className="connection-toggle" aria-expanded={connectionOpen} onClick={() => setConnectionOpen(value => !value)}>{connectionOpen ? 'Скрыть адрес магазина' : 'Изменить адрес магазина'}</button>{(connectionOpen || !storeConnection) && <div className="connection-fields"><label>Адрес магазина<input required type="url" value={apiUrl} onChange={event => setApiUrl(event.target.value)} placeholder="https://ваш-магазин.uz/api" /></label><p className="scan-hint">Ссылку для кассы выдаёт администратор. Обычно её нужно ввести только один раз.</p></div>}</div>
     {loginMode === 'password' ? <><label>Логин<input required autoComplete="username" value={login} onChange={event => setLogin(event.target.value)} /></label><label>Пароль<input required type="password" autoComplete="current-password" value={password} onChange={event => setPassword(event.target.value)} /></label></> : <>
       <button type="button" className="camera-open-button" disabled={busy} onClick={() => { setError(''); setCameraOpen(true); }}>Открыть камеру</button>
       {cameraOpen && <Suspense fallback={<p className="scan-hint">Включаем камеру…</p>}><CameraCodeScanner onDetected={cameraDetected} onClose={() => setCameraOpen(false)} /></Suspense>}

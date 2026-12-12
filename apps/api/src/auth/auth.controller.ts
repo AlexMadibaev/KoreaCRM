@@ -38,7 +38,7 @@ export class AuthController {
 
   @Post('web-pos-session')
   webPosSession(@Body() body: unknown) {
-    const input = parse(launchSchema.extend({ deviceId: z.string().regex(/^POS-WEB-[0-9a-f-]{36}$/i), storeId: z.uuid() }), body);
+    const input = parse(launchSchema.extend({ deviceId: z.string().regex(/^POS-(?:WEB-)?[0-9a-f-]{36}$/i), storeId: z.uuid() }), body);
     return this.auth.startWebPosSession(input.launchToken, input.deviceId, input.storeId);
   }
 
@@ -46,6 +46,12 @@ export class AuthController {
   posStore(@Body() body: unknown) {
     const input = parse(z.object({ storeCode, deviceId: z.string().trim().min(1).max(100).optional() }), body);
     return this.auth.posStore(input.storeCode, input.deviceId);
+  }
+
+  @Post('pos-password-context')
+  passwordPosContext(@Body() body: unknown) {
+    const input = parse(z.object({ login: z.string().trim().min(1).max(100), password: z.string().min(1).max(1024), deviceId: z.string().regex(/^POS-(?:WEB-)?[0-9a-f-]{36}$/i) }), body);
+    return this.auth.passwordPosContext(input.login, input.password, input.deviceId);
   }
 
   @Post('login')

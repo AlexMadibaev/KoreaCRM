@@ -21,11 +21,11 @@ function tokenHash(token: string) {
 @Injectable()
 export class AuthService {
   // Short, single-use handoff between two tabs. No password or long-lived token in URLs.
-  private readonly webPosLaunches = new Map<string, { userId: string; posDeviceId?: string; expiresAt: number }>();
+  private readonly webPosLaunches = new Map<string, { userId: string; posDeviceId?: string; expiresAt: number; source: 'CABINET' | 'PASSWORD' }>();
   private readonly scanAttempts = new Map<string, { count: number; until: number }>();
   constructor(private readonly db: DatabaseService, private readonly jwt: JwtService) {}
 
-  async createWebPosLaunch(access: AccessContext) {
+  async createWebPosLaunch(access: AccessContext, source: 'CABINET' | 'PASSWORD' = 'CABINET') {
     const current = await this.context(access.userId, access.posDeviceId);
     if (!current.permissions.includes('sales.create')) throw new ForbiddenException('POS sales permission required');
     const now = Date.now();
@@ -35,7 +35,7 @@ export class AuthService {
     const previous = [...this.webPosLaunches].filter(([, entry]) => entry.userId === current.userId);
     for (const [key] of previous.slice(0, Math.max(0, previous.length - 4))) this.webPosLaunches.delete(key);
     const launchToken = randomBytes(32).toString('base64url');
-    this.webPosLaunches.set(tokenHash(launchToken), { userId: current.userId, posDeviceId: access.posDeviceId, expiresAt: now + 120_000 });
+    this.webPosLaunches.set(tokenHash(launchToken), { userId: current.userId, posDeviceId: access.posDeviceId, expiresAt: now + 120_000, source });
     return { launchToken };
   }
 
@@ -49,7 +49,7 @@ export class AuthService {
     if (consume) this.webPosLaunches.delete(key);
     const access = await this.context(entry.userId, entry.posDeviceId);
     if (!access.permissions.includes('sales.create')) throw new ForbiddenException('POS sales permission required');
-    return access;
+    return { ...access, launchSource: entry.source };
   }
 
   async webPosContext(launchToken: string) {
@@ -70,15 +70,29 @@ export class AuthService {
   }
 
   async startWebPosSession(launchToken: string, deviceId: string, storeId: string) {
-    if (!/^POS-WEB-[0-9a-f-]{36}$/i.test(deviceId)) throw new BadRequestException('Invalid web POS device');
+    if (!/^POS-(?:WEB-)?[0-9a-f-]{36}$/i.test(deviceId)) throw new BadRequestException('Invalid POS device');
     const access = await this.webPosAccess(launchToken, true);
     if (!canAccessStore(access, storeId)) throw new ForbiddenException('Employee is not assigned to this store');
     const store = await this.db.store.findFirst({ where: { id: storeId, status: 'ACTIVE', deletedAt: null }, select: { code: true } });
     if (!store) throw new ForbiddenException('Store is not active');
     await this.preparePosLogin(access.userId, deviceId, store.code);
     const tokens = await this.issue(access.userId, deviceId);
-    await this.db.auditLog.create({ data: { userId: access.userId, action: 'POS_CABINET_LOGIN', entityType: 'User', entityId: access.userId, deviceId } });
+    await this.db.auditLog.create({ data: { userId: access.userId, action: access.launchSource === 'PASSWORD' ? 'POS_PASSWORD_LOGIN' : 'POS_CABINET_LOGIN', entityType: 'User', entityId: access.userId, deviceId } });
     return tokens;
+  }
+
+  async passwordPosContext(login: string, password: string, deviceId: string) {
+    const user = await this.db.user.findUnique({ where: { login } });
+    if (!user?.active || user.deletedAt || !await verify(user.passwordHash, password)) throw new UnauthorizedException('Invalid credentials');
+    const device = await this.db.posDevice.findUnique({ where: { deviceId } });
+    if (device?.status === 'DISABLED') throw new ForbiddenException('Device is disabled');
+    const access = await this.context(user.id);
+    const { launchToken } = await this.createWebPosLaunch(access, 'PASSWORD');
+    const context = await this.webPosContext(launchToken);
+    const stores = device ? context.stores.filter(store => store.id === device.storeId) : context.stores;
+    if (!stores.length) throw new ForbiddenException('Employee is not assigned to this store');
+    // An unconfigured till must not guess a branch from another employee's shift.
+    return { stores, selectedStoreId: stores.length === 1 ? stores[0]!.id : null, launchToken };
   }
 
   async posStore(code: string, deviceId?: string) {

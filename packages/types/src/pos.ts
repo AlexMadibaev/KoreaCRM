@@ -24,3 +24,4 @@ export type WebPosContext = {
   stores: (PosStore & { hasOpenShift: boolean; hasOwnOpenShift: boolean })[];
   selectedStoreId: string | null;
 };
+export type PosPasswordContext = WebPosContext & { launchToken: string };

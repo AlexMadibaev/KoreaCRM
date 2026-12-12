@@ -83,3 +83,21 @@ test('POS request stops waiting for an unreachable server', async () => {
     fetchMock.mock.restore();
   }
 });
+
+
+test('password setup uses a one-time handoff without a store code or credentials in the URL', async () => {
+  const requests = [];
+  const fetchMock = mock.method(globalThis, 'fetch', async (url, options) => {
+    requests.push({ url: String(url), body: JSON.parse(options.body) });
+    return new Response(JSON.stringify(String(url).endsWith('pos-password-context') ? { launchToken: 'local-one-use', stores: [{ id: 'shop' }], selectedStoreId: 'shop' } : { accessToken: 'scoped', refreshToken: 'scoped-refresh' }), { headers: { 'Content-Type': 'application/json' } });
+  });
+  try {
+    const client = createApiClient('https://shop.example/api', 'POS-local');
+    const context = await client.passwordPosContext('cashier', 'local-password');
+    await client.loginFromCabinet(context.launchToken, 'shop');
+    assert.deepEqual(requests.map(r => r.url), ['https://shop.example/api/auth/pos-password-context', 'https://shop.example/api/auth/web-pos-session']);
+    assert.equal(requests[0].body.storeCode, undefined);
+    assert.equal(requests[1].body.password, undefined);
+    assert.equal(requests[1].body.storeId, 'shop');
+  } finally { fetchMock.mock.restore(); }
+});

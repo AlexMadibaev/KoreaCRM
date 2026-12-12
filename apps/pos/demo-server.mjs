@@ -1,3 +1,4 @@
+const demoPosLaunches = new Map();
 import { createServer } from 'node:http';
 import { randomUUID } from 'node:crypto';
 
@@ -190,6 +191,20 @@ const server = createServer(async (request, response) => {
     return response.end(Buffer.from(await photo.arrayBuffer()));
   }
   if (request.method === 'POST' && path === '/auth/pos-store' && body.storeCode === store.code) return send(response, 200, store);
+  if (request.method === 'POST' && path === '/auth/pos-password-context') {
+    const employee = demoEmployees.find(value => value.login === body.login && value.active && demoPasswords.get(value.id) === body.password);
+    if (!employee) return error(response, 401, 'Invalid credentials');
+    const launchToken = randomUUID().replaceAll('-', '') + randomUUID().replaceAll('-', '');
+    demoPosLaunches.set(launchToken, employee.id);
+    return send(response, 200, { launchToken, stores: [{ ...store, hasOpenShift: false, hasOwnOpenShift: false }], selectedStoreId: store.id });
+  }
+  if (request.method === 'POST' && path === '/auth/web-pos-session') {
+    const id = demoPosLaunches.get(body.launchToken); demoPosLaunches.delete(body.launchToken);
+    if (!id || body.storeId !== store.id) return error(response, 401, 'Invalid launch token');
+    const accessToken = `demo-${randomUUID()}`, refreshToken = `demo-refresh-${randomUUID()}`;
+    demoSessions.set(accessToken, id); demoRefreshSessions.set(refreshToken, id);
+    return send(response, 200, { accessToken, refreshToken });
+  }
   if (request.method === 'POST' && path === '/auth/login') {
     const employee = demoEmployees.find(value => value.login === body.login && value.active && demoPasswords.get(value.id) === body.password);
     if (!employee) return error(response, 401, 'Неверный логин или пароль');
