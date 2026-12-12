@@ -1,3 +1,4 @@
+import { employeeShiftForReplay, requireEmployeeShift } from './employee-shift-policy';
 import { BadRequestException, ConflictException, ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
 import { CashOperationType, Prisma } from '@prisma/client';
 import type { z } from 'zod';
@@ -85,7 +86,7 @@ export class FinanceService {
     const [items, total] = await this.db.$transaction([this.db.expense.findMany({ where, include: { category: { select: { name: true } } }, orderBy: [{ date: 'desc' }, { createdAt: 'desc' }], skip: (page.page - 1) * page.limit, take: page.limit }), this.db.expense.count({ where })]);
     return { items, total, ...page };
   }
-  async postCashInTransaction(tx: Prisma.TransactionClient, input: { storeId: string; shiftId: string; actorId: string; type: CashOperationType; amount: Prisma.Decimal; sourceType: string; sourceId: string; comment?: string }) {
+  async postCashInTransaction(tx: Prisma.TransactionClient, input: { storeId: string; shiftId: string; actorId: string; type: CashOperationType; amount: Prisma.Decimal; sourceType: string; sourceId: string; comment?: string; employeeShiftId?: string }) {
     const existing = await tx.cashOperation.findUnique({ where: { sourceType_sourceId: { sourceType: input.sourceType, sourceId: input.sourceId } } });
     if (existing) {
       if (existing.cashShiftId !== input.shiftId || existing.storeId !== input.storeId || existing.type !== input.type || !existing.amountMinor.eq(input.amount)) throw new ConflictException('Operation ID was used for different cash operation');
@@ -96,7 +97,8 @@ export class FinanceService {
     if (shift.status !== 'OPEN') throw new ConflictException('Cash shift is closed');
     const expected = shift.expectedCashMinor.plus(input.amount);
     if (expected.lt(0) || expected.gt(maxMoney)) throw new ConflictException('Cash balance would be outside allowed range');
-    const operation = await tx.cashOperation.create({ data: { cashShiftId: input.shiftId, storeId: input.storeId, employeeId: input.actorId, type: input.type, amountMinor: input.amount, sourceType: input.sourceType, sourceId: input.sourceId, comment: input.comment } });
+    const personal = input.employeeShiftId ?? (shift.sharedDrawer ? (await tx.employeeShift.findFirst({ where: { cashShiftId: shift.id, employeeId: input.actorId, status: 'OPEN' }, select: { id: true } }))?.id : undefined);
+    const operation = await tx.cashOperation.create({ data: { employeeShiftId: personal, cashShiftId: input.shiftId, storeId: input.storeId, employeeId: input.actorId, type: input.type, amountMinor: input.amount, sourceType: input.sourceType, sourceId: input.sourceId, comment: input.comment } });
     await tx.cashShift.update({ where: { id: input.shiftId }, data: { expectedCashMinor: expected } });
     await tx.auditLog.create({ data: { userId: input.actorId, action: 'CASH_OPERATION_CREATED', entityType: 'CashOperation', entityId: operation.id, newValue: { type: input.type, amountMinor: input.amount.toString(), sourceType: input.sourceType, sourceId: input.sourceId } } });
     return operation;
@@ -199,6 +201,7 @@ export class FinanceService {
   async openShift(storeId: string, input: z.infer<typeof openShiftSchema>, actorId: string) {
     await this.requireStore(storeId);
     return this.serializable(async (tx) => {
+      if ((await tx.cashShift.findFirst({ where: { storeId, sharedDrawer: true } }))?.sharedDrawer) throw new ConflictException('Магазин работает с личными сменами. Обновите кассу и откройте свою смену.');
       if (await tx.cashShift.findFirst({ where: { storeId, deviceId: input.deviceId, status: 'OPEN' } })) throw new ConflictException('Device already has an open cash shift');
       // The drawer is recounted at opening; a gap against the previous closing count needs an explanation.
       const previous = await tx.cashShift.findFirst({ where: { storeId, deviceId: input.deviceId, status: 'CLOSED' }, orderBy: { closedAt: 'desc' }, select: { closingCashMinor: true } });
@@ -214,25 +217,27 @@ export class FinanceService {
     const employee = await tx.user.findUniqueOrThrow({ where: { id: employeeId }, select: { id: true, name: true, rewardBalanceMinor: true } });
     const sales = await tx.sale.findMany({ where: { cashShiftId: shiftId, employeeId, status: 'COMPLETED' }, select: { id: true } });
     const earned = await tx.employeeRewardTransaction.aggregate({ where: { employeeId, saleId: { in: sales.map(sale => sale.id) } }, _sum: { deltaMinor: true } });
-    const payout = await tx.employeeRewardPayout.findUnique({ where: { cashShiftId: shiftId } });
+    const payout = await tx.employeeRewardPayout.findFirst({ where: { cashShiftId: shiftId, employeeShiftId: null } });
     const earnedMinor = earned._sum.deltaMinor ?? new Prisma.Decimal(0);
     // Include unpaid rewards from previous shifts; reversals reduce the available balance.
     const payableMinor = payout ? new Prisma.Decimal(0) : Prisma.Decimal.max(0, employee.rewardBalanceMinor);
     return { employee, earnedMinor, payableMinor, paidMinor: payout?.amountMinor ?? new Prisma.Decimal(0) };
   }
-  async closeShift(storeId: string, id: string, input: z.infer<typeof closeShiftSchema>, actorId: string) {
+  async closeShift(storeId: string, id: string, input: z.infer<typeof closeShiftSchema>, actorId: string, canCloseSharedDrawer = false) {
     return this.serializable(async (tx) => {
       const shift = await tx.cashShift.findFirst({ where: { id, storeId } });
       if (!shift) throw new NotFoundException('Cash shift not found');
+      if (shift.sharedDrawer && !canCloseSharedDrawer) throw new ForbiddenException('Общий денежный ящик закрывает управляющий в ЛК. В кассе завершите свою личную смену.');
       if (shift.status !== 'OPEN') {
         // A retry of the same confirmed close must not withdraw cash twice.
-        const payout = await tx.employeeRewardPayout.findUnique({ where: { cashShiftId: id } });
+        const payout = await tx.employeeRewardPayout.findFirst({ where: { cashShiftId: id, employeeShiftId: null } });
         if (shift.closedById === actorId && shift.actualCashMinor?.eq(input.actualCashMinor) && (shift.closingComment ?? '') === (input.comment ?? '') && money(input.rewardPayoutMinor ?? '0').eq(payout?.amountMinor ?? 0)) return shift;
         throw new ConflictException('Cash shift is already closed');
       }
+      if (shift.sharedDrawer && await tx.employeeShift.count({ where: { cashShiftId: id, status: 'OPEN' } })) throw new ConflictException('Сначала завершите личные смены сотрудников. Общий денежный ящик закрывается последним.');
       const reward = await this.shiftReward(tx, id, shift.openedById);
       const actual = money(input.actualCashMinor);
-      const payoutMinor = Prisma.Decimal.min(reward.payableMinor, actual);
+      const payoutMinor = shift.sharedDrawer ? new Prisma.Decimal(0) : Prisma.Decimal.min(reward.payableMinor, actual);
       if (!money(input.rewardPayoutMinor ?? '0').eq(payoutMinor)) throw new ConflictException('Reward changed or was not confirmed. Refresh the shift report and confirm the payout.');
       const variance = actual.minus(shift.expectedCashMinor);
       if (!variance.isZero() && !input.comment) throw new BadRequestException('Comment is required for closing cash discrepancy');
@@ -255,6 +260,7 @@ export class FinanceService {
     if (!shift) throw new NotFoundException('Cash shift not found');
     const zero = new Prisma.Decimal(0);
     const reward = await this.shiftReward(this.db, id, shift.openedById);
+    const openPersonalShifts = shift.sharedDrawer ? await this.db.employeeShift.count({ where: { cashShiftId: id, status: 'OPEN' } }) : 0;
     const [sales, salePayments, returns, refunds, customerPayments, operations, methods, receiptless, bySeller] = await Promise.all([
       this.db.sale.aggregate({ where: { cashShiftId: id, status: 'COMPLETED' }, _count: { id: true }, _sum: { subtotalMinor: true, discountMinor: true, totalMinor: true, debtMinor: true } }),
       this.db.payment.groupBy({ by: ['paymentMethodId'], where: { sale: { cashShiftId: id, status: 'COMPLETED' } }, _sum: { amountMinor: true } }),
@@ -281,7 +287,8 @@ export class FinanceService {
     const manual = (operation: (typeof operations)[number]) => ['DEPOSIT', 'WITHDRAWAL', 'EXPENSE', 'CORRECTION'].includes(operation.type) && !refundSource(operation.sourceType);
     const closingVariance = operations.find(operation => operation.sourceType === 'SHIFT_CLOSE_VARIANCE')?.amountMinor ?? zero;
     return {
-      reward: { employeeId: shift.openedById, employeeName: reward.employee.name, earnedMinor: reward.earnedMinor.toString(), payableMinor: shift.status === 'OPEN' ? reward.payableMinor.toString() : '0', paidMinor: reward.paidMinor.toString(), balanceMinor: reward.employee.rewardBalanceMinor.toString() },
+      sharedDrawer: shift.sharedDrawer, openPersonalShifts,
+      reward: shift.sharedDrawer ? undefined : { employeeId: shift.openedById, employeeName: reward.employee.name, earnedMinor: reward.earnedMinor.toString(), payableMinor: shift.status === 'OPEN' && !shift.sharedDrawer ? reward.payableMinor.toString() : '0', paidMinor: reward.paidMinor.toString(), balanceMinor: reward.employee.rewardBalanceMinor.toString() },
       shift: { id: shift.id, deviceId: shift.deviceId, status: shift.status, openedAt: shift.openedAt, closedAt: shift.closedAt, openedBy: shift.openedBy.name, closedBy: shift.closedBy?.name ?? null, store: shift.store, openingCashMinor: shift.openingCashMinor.toString(), openingVarianceMinor: shift.openingVarianceMinor.toString(), openingComment: shift.openingComment, expectedCashMinor: shift.expectedCashMinor.toString(), actualCashMinor: shift.actualCashMinor?.toString() ?? null, closingCashMinor: shift.closingCashMinor?.toString() ?? null, closingVarianceMinor: closingVariance.toString(), closingComment: shift.closingComment },
       sales: { count: sales._count.id, subtotalMinor: toString(sales._sum.subtotalMinor), discountMinor: toString(sales._sum.discountMinor), totalMinor: toString(sales._sum.totalMinor), debtMinor: toString(sales._sum.debtMinor), byMethod: byMethod(salePayments), bySeller: bySeller.map(row => ({ sellerId: row.sellerId!, name: sellerNames.get(row.sellerId!) ?? 'Сотрудник', count: row._count._all, totalMinor: toString(row._sum.totalMinor) })) },
       returns: { count: returns.length + receiptless._count.id, amountMinor: returns.reduce((total, record) => total.plus(record.amountMinor), receiptlessAmount).toString(), byMethod: byMethod(refunds, legacyCashRefunds.plus(receiptlessAmount)), receiptlessCount: receiptless._count.id, receiptlessMinor: receiptlessAmount.toString() },
@@ -296,11 +303,27 @@ export class FinanceService {
     const [items, total] = await this.db.$transaction([this.db.cashOperation.findMany({ where, orderBy: { createdAt: 'desc' }, skip: (page.page - 1) * page.limit, take: page.limit }), this.db.cashOperation.count({ where })]);
     return { items, total, ...page };
   }
-  async createCashOperation(storeId: string, shiftId: string, input: CashInput, actorId: string) {
+  async createCashOperation(storeId: string, shiftId: string, input: CashInput, actorId: string, posDeviceId?: string, administer = false) {
     const amount = money(input.amountMinor);
     if (input.type !== 'CORRECTION' && amount.lte(0)) throw new BadRequestException('Use a positive amount for deposit or withdrawal');
     const signed = input.type === 'WITHDRAWAL' ? amount.neg() : amount;
-    return this.serializable((tx) => this.postCashInTransaction(tx, { storeId, shiftId, actorId, type: input.type, amount: signed, sourceType: 'MANUAL_CASH_OPERATION', sourceId: input.operationId, comment: input.comment }));
+    return this.serializable(async tx => {
+      let employeeShiftId = input.employeeShiftId;
+      const drawer = await tx.cashShift.findFirst({ where: { id: shiftId, storeId } });
+      if (employeeShiftId && !drawer?.sharedDrawer) throw new ConflictException('Личная смена не относится к этому денежному ящику.');
+      if (drawer?.sharedDrawer && (posDeviceId || !administer || employeeShiftId)) {
+        const previous = await tx.cashOperation.findUnique({ where: { sourceType_sourceId: { sourceType: 'MANUAL_CASH_OPERATION', sourceId: input.operationId } } });
+        if (previous) {
+          const replay = posDeviceId ? await employeeShiftForReplay(tx, storeId, actorId, posDeviceId, shiftId, employeeShiftId) : employeeShiftId;
+          if (previous.employeeId !== actorId || (previous.employeeShiftId ?? null) !== (replay ?? null)) throw new ConflictException('Operation ID was used for another personal shift');
+          employeeShiftId = replay;
+        } else {
+          if (!posDeviceId && !employeeShiftId) employeeShiftId = (await tx.employeeShift.findFirst({ where: { storeId, cashShiftId: shiftId, employeeId: actorId, status: 'OPEN' }, select: { id: true } }))?.id;
+          employeeShiftId = await requireEmployeeShift(tx, storeId, shiftId, actorId, posDeviceId ?? '', employeeShiftId);
+        }
+      }
+      return this.postCashInTransaction(tx, { storeId, shiftId, actorId, employeeShiftId, type: input.type, amount: signed, sourceType: 'MANUAL_CASH_OPERATION', sourceId: input.operationId, comment: input.comment });
+    });
   }
   async supplierPayments(storeId: string, page: Page) {
     await this.requireStore(storeId);

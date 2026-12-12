@@ -61,7 +61,8 @@ test('duplicate product lines are rejected before opening a transaction', async 
 
 test('reusing a sale operation ID for another payload is rejected before stock changes', async () => {
   let stockChanged = false;
-  const tx = { sale: { findUnique: async () => ({ id: 'existing', operationId, storeId, requestHash: 'other-payload' }) } };
+  const tx = {
+    cashShift: { findFirst: async () => null }, sale: { findUnique: async () => ({ id: 'existing', operationId, storeId, requestHash: 'other-payload' }) } };
   const db = { $transaction: async (callback: (client: typeof tx) => Promise<unknown>) => callback(tx) } as unknown as DatabaseService;
   const stock = { applyMovementInTransaction: () => { stockChanged = true; } } as unknown as StockService;
   const service = new SalesService(db, stock, {} as FinanceService, notifications);
@@ -78,6 +79,8 @@ test('online and queued sales can create negative stock while retaining their pr
   let manualCost: number | null = null;
   const quotedInput = { ...input, sellerId: 'another-employee', items: [{ ...input.items[0]!, priceMinor: '100' }] };
   const tx = {
+    cashShift: { findFirst: async () => null },
+    employeeShiftLegacyBinding: { findFirst: async () => null },
     sale: { findUnique: async () => null, aggregate: async () => ({ _max: { sequence: 4 } }), create: async ({ data }: { data: { sellerId: string; employeeId: string } }) => { assert.equal(data.sellerId, 'actor'); assert.equal(data.employeeId, 'actor'); return { id: 'sale-1' }; }, findUniqueOrThrow: async () => ({ id: 'sale-1' }) },
     store: { findFirst: async () => ({ id: storeId }) },
     posDevice: { findUnique: async () => ({ storeId, status: 'ACTIVE' }), update: async () => ({}) },
@@ -128,6 +131,8 @@ test('bonus payment debits the selected customer once and rejects an insufficien
   let loyaltyMode: 'DISCOUNT' | 'BONUS' = 'BONUS';
   const bonusEntries: { deltaMinor: Prisma.Decimal; balanceAfterMinor: Prisma.Decimal; operationId: string }[] = [];
   const tx = {
+    cashShift: { findFirst: async () => null },
+    employeeShiftLegacyBinding: { findFirst: async () => null },
     sale: { aggregate: async () => ({ _max: { sequence: 1 } }),
       findUnique: async () => savedSale,
       create: async ({ data }: { data: { requestHash: string; storeId: string; number: string } }) => { savedSale = { id: 'sale-bonus', number: data.number, requestHash: data.requestHash, storeId: data.storeId }; return savedSale; },
@@ -270,6 +275,7 @@ test('system payment methods can be disabled while another method stays active',
   const updates: unknown[] = [];
   let activeOthers = 1;
   const tx = {
+    cashShift: { findFirst: async () => null },
     salePaymentMethod: { count: async () => activeOthers, update: async ({ data }: { data: unknown }) => { updates.push(data); return { id: paymentMethodId, ...data as object }; } },
     auditLog: { create: async () => undefined },
   };
@@ -285,6 +291,7 @@ test('system payment methods can be disabled while another method stays active',
 test('new payment method gets a generated code and goes to the end of the list', async () => {
   let created: { code: string; sortOrder: number } | null = null;
   const tx = {
+    cashShift: { findFirst: async () => null },
     salePaymentMethod: { aggregate: async () => ({ _max: { sortOrder: 60 } }), create: async ({ data }: { data: { code: string; sortOrder: number } }) => { created = data; return { id: 'method-1', ...data }; } },
     auditLog: { create: async () => undefined },
   };
@@ -321,6 +328,8 @@ test('return without receipt is capped by the current price and refunds cash wit
 test('manual discount above the configured limit needs the unlimited discount permission', async () => {
   let created = 0;
   const tx = {
+    cashShift: { findFirst: async () => null },
+    employeeShiftLegacyBinding: { findFirst: async () => null },
     sale: { findUnique: async () => null, aggregate: async () => ({ _max: { sequence: null } }), create: async () => { created++; return { id: 'sale-1' }; }, findUniqueOrThrow: async () => ({ id: 'sale-1' }) },
     store: { findFirst: async () => ({ id: storeId }) },
     posDevice: { findUnique: async () => ({ storeId, status: 'ACTIVE' }), update: async () => ({}) },
@@ -351,6 +360,8 @@ test('a manual discount replaces automatic discounts and needs the manual discou
   let created = 0;
   let pilot: string[] = [storeId];
   const tx = {
+    cashShift: { findFirst: async () => null },
+    employeeShiftLegacyBinding: { findFirst: async () => null },
     sale: { findUnique: async () => null, aggregate: async () => ({ _max: { sequence: null } }), create: async () => { created++; return { id: 'sale-1' }; }, findUniqueOrThrow: async () => ({ id: 'sale-1' }) },
     store: { findFirst: async () => ({ id: storeId }) },
     posDevice: { findUnique: async () => ({ storeId, status: 'ACTIVE' }), update: async () => ({}) },

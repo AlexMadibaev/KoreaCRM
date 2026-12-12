@@ -2,15 +2,16 @@
 
 import { TypedInput, MoneyInput } from '@koreacrm/ui';
 import { useEffect, useState, type FormEvent } from 'react';
+import Link from 'next/link';
 import { api, withDiscrepancyComment, type Page } from '../lib/api';
 import type { Sale } from './sales-ledger';
 
-type ReturnShift = { id: string; deviceId: string; status: string; expectedCashMinor: string; openedAt?: string };
+type ReturnShift = { id: string; deviceId: string; status: string; expectedCashMinor: string; openedAt?: string; sharedDrawer?: boolean };
 
 const money = (minor: bigint) => `${new Intl.NumberFormat('ru-RU').format(minor / 100n)},${String(minor % 100n).padStart(2, '0')}`;
 
-export function SaleReturnForm({ sale, storeId, deviceId, deviceReady, cashShiftId, canOpenShift, onShiftOpened, onReturned }: {
-  sale: Sale; storeId: string; deviceId: string; deviceReady: boolean; cashShiftId: string; canOpenShift: boolean;
+export function SaleReturnForm({ sale, storeId, deviceId, deviceReady, cashShiftId, employeeShiftId, canOpenShift, onShiftOpened, onReturned }: {
+  sale: Sale; storeId: string; deviceId: string; deviceReady: boolean; cashShiftId: string; employeeShiftId?: string; canOpenShift: boolean;
   onShiftOpened: (shift: { id: string; deviceId: string; status: string; expectedCashMinor: string }) => void;
   onReturned: (sale: Sale) => void;
 }) {
@@ -41,8 +42,9 @@ export function SaleReturnForm({ sale, storeId, deviceId, deviceReady, cashShift
     window.addEventListener('focus', refresh);
     return () => { active = false; window.clearInterval(timer); window.removeEventListener('focus', refresh); };
   }, [storeId, cashShiftId]);
-  const selectedShift = shifts.find(shift => shift.id === (selectedShiftId || cashShiftId));
-  const returnDeviceId = selectedShift?.deviceId ?? '';
+  const availableShifts = shifts.filter(shift => !shift.sharedDrawer || (shift.id === cashShiftId && !!employeeShiftId));
+  const selectedShift = availableShifts.find(shift => shift.id === (selectedShiftId || cashShiftId));
+  const returnDeviceId = selectedShift?.sharedDrawer ? deviceId : selectedShift?.deviceId ?? '';
   const returnShiftId = selectedShift?.id ?? '';
   const [quantities, setQuantities] = useState<Record<string, number>>({});
   const [reason, setReason] = useState('');
@@ -80,7 +82,7 @@ export function SaleReturnForm({ sale, storeId, deviceId, deviceReady, cashShift
     if (!validSelection || reason.trim().length < 5 || !returnShiftId) return;
     setError(''); setSuccess(''); setBusy(true);
     try {
-      const updated = await api<Sale>(`/stores/${storeId}/sales/${sale.id}/return`, { method: 'POST', body: JSON.stringify({ operationId, deviceId: returnDeviceId, cashShiftId: returnShiftId, reason: reason.trim(), items: remaining.filter(line => line.selected > 0).map(line => ({ saleItemId: line.item.id, quantity: line.selected })) }) });
+      const updated = await api<Sale>(`/stores/${storeId}/sales/${sale.id}/return`, { method: 'POST', body: JSON.stringify({ operationId, deviceId: returnDeviceId, cashShiftId: returnShiftId, ...(selectedShift?.sharedDrawer ? { employeeShiftId } : {}), reason: reason.trim(), items: remaining.filter(line => line.selected > 0).map(line => ({ saleItemId: line.item.id, quantity: line.selected })) }) });
       setSuccess(`Возврат оформлен: ${money(amount)}`);
       setQuantities({}); setReason(''); setOperationId(crypto.randomUUID());
       onReturned(updated);
@@ -93,7 +95,8 @@ export function SaleReturnForm({ sale, storeId, deviceId, deviceReady, cashShift
     <p className="mt-1 text-xs text-slate-500">Выберите количество из ещё не возвращённых товаров. Деньги вернутся тем же способом, которым платил покупатель: сначала спишется долг, наличные выдаются в последнюю очередь.</p>
     {loadingShifts && <p role="status">Проверяем открытые смены…</p>}
     {shiftError && <p role="alert" className="mt-3 text-red-700">{shiftError}</p>}
-    {shifts.length > 0 && <label className="mt-3 block text-sm">Касса для возврата<select className="mt-1 block w-full rounded border p-2" value={selectedShift?.id ?? ''} disabled={busy} onChange={event => setSelectedShiftId(event.target.value)}><option value="">Выберите открытую кассу</option>{shifts.map(shift => <option key={shift.id} value={shift.id}>{shift.deviceId} · наличные {money(BigInt(shift.expectedCashMinor))}{shift.openedAt ? ` · открыта ${new Date(shift.openedAt).toLocaleString('ru-RU')}` : ''}</option>)}</select><small>Возврат и выдача наличных будут записаны в выбранную смену.</small></label>}
+    {availableShifts.length > 0 && <label className="mt-3 block text-sm">Касса для возврата<select className="mt-1 block w-full rounded border p-2" value={selectedShift?.id ?? ''} disabled={busy} onChange={event => setSelectedShiftId(event.target.value)}><option value="">Выберите открытую кассу</option>{availableShifts.map(shift => <option key={shift.id} value={shift.id}>{shift.sharedDrawer ? 'Общий ящик · ваша личная смена' : shift.deviceId} · наличные {money(BigInt(shift.expectedCashMinor))}{shift.openedAt ? ` · открыта ${new Date(shift.openedAt).toLocaleString('ru-RU')}` : ''}</option>)}</select><small>Возврат и выдача наличных будут записаны в выбранную смену.</small></label>}
+    {!loadingShifts && !shiftError && shifts.some(shift => shift.sharedDrawer) && !employeeShiftId && <p className="mt-3 rounded-lg bg-amber-50 p-3 text-sm">Для возврата откройте свою личную смену. <Link className="underline" href="/pos/" target="_blank" rel="noopener noreferrer">Открыть веб-кассу</Link></p>}
     {!loadingShifts && !shiftError && !shifts.length && <div className="mt-3 rounded-lg border border-amber-200 bg-amber-50 p-3 text-xs text-amber-800">
       <p>В магазине нет открытых смен. Откройте смену на кассе или создайте отдельную смену веб-кассы.</p>
       {canOpenShift && <form onSubmit={openShift} className="mt-3 flex flex-wrap items-end gap-2"><label>Начальный остаток, сомони<MoneyInput required className="mt-1 block w-40 rounded border border-amber-200 bg-white p-2" valueMinor={openingCash} onMinorChange={setOpeningCash} /></label><button type="submit" disabled={busy || !deviceReady} className="ks-button ks-button--secondary">Открыть смену</button></form>}

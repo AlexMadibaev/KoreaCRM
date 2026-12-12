@@ -1,5 +1,7 @@
 'use client';
 
+import { EmployeeShiftsPanel } from '../../components/employee-shifts-panel';
+
 import { FormEvent, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Lock, LockOpen, Plus, Settings2 } from 'lucide-react';
 import { MoneyInput } from '@koreacrm/ui';
@@ -91,7 +93,7 @@ function CashShifts() {
   const pages = journal ? Math.max(1, Math.ceil(journal.total / journal.limit)) : 1;
   const change = (apply: () => void) => { apply(); setPage(1); };
 
-  return <div className="crm-shifts">
+  return <div className="crm-shifts"><EmployeeShiftsPanel stores={stores} storeId={storeId} canManage={can('finance.cash') && can('finance.view')} revision={journal?.total ?? 0} />
     <div className="crm-shifts-toolbar">
       <FilterChips label="Фильтры смен">
         <FilterChip label="дата открытия">

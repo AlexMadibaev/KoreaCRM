@@ -1,3 +1,4 @@
+import { legacyEmployeeBinding, requireEmployeeShift } from '../finance/employee-shift-policy';
 import { paymentMethodStoreFilter } from '../sales/payment-method-scope';
 import { createHash } from 'node:crypto';
 import { BadRequestException, ConflictException, Injectable, NotFoundException } from '@nestjs/common';
@@ -258,12 +259,16 @@ export class CustomersService {
     if (!await this.db.customer.findFirst({ where: { id: customerId, deletedAt: null } })) throw new NotFoundException('Customer not found');
     return this.db.customerPayment.findMany({ where: { storeId, customerId }, include: { paymentMethod: true }, orderBy: { createdAt: 'desc' }, take: 100 });
   }
-  async payDebt(storeId: string, customerId: string, input: z.infer<typeof debtPaymentSchema>, actorId: string) {
+  async payDebt(storeId: string, customerId: string, input: z.infer<typeof debtPaymentSchema>, actorId: string, posDeviceId?: string, administer = false) {
     for (let attempt = 0; attempt < 3; attempt++) {
       try { return await this.db.$transaction(async tx => {
         const existing = await tx.customerPayment.findUnique({ where: { operationId: input.operationId } });
         if (existing) {
-          if (existing.storeId !== storeId || existing.customerId !== customerId || existing.paymentMethodId !== input.paymentMethodId || !existing.amountMinor.eq(input.amountMinor) || existing.cashShiftId !== (input.cashShiftId ?? null)) throw new ConflictException('Operation ID was used for another payment');
+          const alias = posDeviceId && !input.employeeShiftId ? await legacyEmployeeBinding(tx, storeId, actorId, posDeviceId, existing.cashShiftId ?? undefined, false) : null;
+          const replayEmployeeShiftId = input.employeeShiftId ?? alias?.employeeShiftId;
+          const replayCashShiftId = input.cashShiftId ?? alias?.cashShiftId;
+          if (existing.employeeShiftId && (existing.employeeId !== actorId || existing.employeeShiftId !== replayEmployeeShiftId)) throw new ConflictException('Operation ID was used for another personal shift');
+          if (existing.storeId !== storeId || existing.customerId !== customerId || existing.paymentMethodId !== input.paymentMethodId || !existing.amountMinor.eq(input.amountMinor) || existing.cashShiftId !== (replayCashShiftId ?? null)) throw new ConflictException('Operation ID was used for another payment');
           return existing;
         }
         const customer = await tx.customer.findFirst({ where: { id: customerId, deletedAt: null } });
@@ -271,13 +276,37 @@ export class CustomersService {
         if (!await tx.store.findFirst({ where: { id: storeId, deletedAt: null } })) throw new NotFoundException('Store not found');
         const method = await tx.salePaymentMethod.findFirst({ where: { id: input.paymentMethodId, active: true, ...paymentMethodStoreFilter(storeId) } });
         if (!method || ['BONUS', 'DEBT', 'GIFT_CARD'].includes(method.kind)) throw new BadRequestException('Payment method is unavailable for debt repayment');
-        if (method.kind === 'CASH' && !input.cashShiftId) throw new BadRequestException('Cash shift is required for cash payments');
+        let cashShiftId = input.cashShiftId;
+        let employeeShiftId = input.employeeShiftId;
+        if (posDeviceId && !cashShiftId && !employeeShiftId) {
+          const oldBinding = await legacyEmployeeBinding(tx, storeId, actorId, posDeviceId, undefined, false);
+          if (oldBinding) {
+            const activeBinding = await legacyEmployeeBinding(tx, storeId, actorId, posDeviceId, oldBinding.cashShiftId);
+            if (!activeBinding) throw new ConflictException('Прежняя личная смена закрыта. Обновите кассу и откройте свою смену.');
+            cashShiftId = activeBinding.cashShiftId; employeeShiftId = activeBinding.employeeShiftId;
+          }
+        }
+        const drawer = cashShiftId ? await tx.cashShift.findFirst({ where: { id: cashShiftId, storeId } }) : await tx.cashShift.findFirst({ where: { storeId, sharedDrawer: true, status: 'OPEN' } });
+        if (!drawer && (posDeviceId || !administer || employeeShiftId) && await tx.cashShift.findFirst({ where: { storeId, sharedDrawer: true }, select: { id: true } })) throw new ConflictException('Откройте свою личную смену для погашения долга.');
+        if (drawer?.sharedDrawer && (posDeviceId || !administer || employeeShiftId)) {
+          if (!cashShiftId && posDeviceId && !employeeShiftId) {
+            const alias = await legacyEmployeeBinding(tx, storeId, actorId, posDeviceId);
+            if (!alias) throw new ConflictException('Откройте свою личную смену для погашения долга.');
+            cashShiftId = alias.cashShiftId; employeeShiftId = alias.employeeShiftId;
+          } else {
+            cashShiftId ??= drawer.id;
+            if (!posDeviceId && !employeeShiftId) employeeShiftId = (await tx.employeeShift.findFirst({ where: { storeId, cashShiftId, employeeId: actorId, status: 'OPEN' }, select: { id: true } }))?.id;
+          }
+          employeeShiftId = await requireEmployeeShift(tx, storeId, cashShiftId!, actorId, posDeviceId ?? '', employeeShiftId);
+        }
+        if (employeeShiftId && !drawer?.sharedDrawer) throw new ConflictException('Личная смена не относится к этому денежному ящику.');
+        if (method.kind === 'CASH' && !cashShiftId) throw new BadRequestException('Cash shift is required for cash payments');
         // Non-cash repayments may name the till's shift so they appear in its report.
-        if (method.kind !== 'CASH' && input.cashShiftId && !await tx.cashShift.findFirst({ where: { id: input.cashShiftId, storeId, status: 'OPEN' }, select: { id: true } })) throw new ConflictException('Cash shift is not open');
+        if (method.kind !== 'CASH' && cashShiftId && !await tx.cashShift.findFirst({ where: { id: cashShiftId, storeId, status: 'OPEN' }, select: { id: true } })) throw new ConflictException('Cash shift is not open');
         const amount = new Prisma.Decimal(input.amountMinor);
         if (amount.gt(customer.debtBalanceMinor)) throw new ConflictException('Payment exceeds customer debt');
-        const payment = await tx.customerPayment.create({ data: { operationId: input.operationId, customerId, storeId, paymentMethodId: method.id, cashShiftId: input.cashShiftId, amountMinor: amount, employeeId: actorId } });
-        if (method.kind === 'CASH') await this.finance.postCashInTransaction(tx, { storeId, shiftId: input.cashShiftId!, actorId, type: 'CUSTOMER_PAYMENT', amount, sourceType: 'CUSTOMER_PAYMENT', sourceId: payment.id });
+        const payment = await tx.customerPayment.create({ data: { employeeShiftId, operationId: input.operationId, customerId, storeId, paymentMethodId: method.id, cashShiftId, amountMinor: amount, employeeId: actorId } });
+        if (method.kind === 'CASH') await this.finance.postCashInTransaction(tx, { storeId, shiftId: cashShiftId!, actorId, employeeShiftId, type: 'CUSTOMER_PAYMENT', amount, sourceType: 'CUSTOMER_PAYMENT', sourceId: payment.id });
         const balance = customer.debtBalanceMinor.minus(amount);
         await tx.customer.update({ where: { id: customerId }, data: { debtBalanceMinor: balance } });
         await tx.customerDebtEntry.create({ data: { customerId, customerPaymentId: payment.id, type: 'PAYMENT', amountMinor: amount.neg(), balanceAfterMinor: balance } });

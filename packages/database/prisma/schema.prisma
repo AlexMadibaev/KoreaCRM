@@ -40,6 +40,8 @@ model User {
   expenses Expense[]
   cashShiftsOpened CashShift[] @relation("CashShiftOpener")
   cashShiftsClosed CashShift[] @relation("CashShiftCloser")
+  employeeShifts EmployeeShift[] @relation("EmployeeShiftOwner")
+  employeeShiftsClosed EmployeeShift[] @relation("EmployeeShiftCloser")
   cashOperations CashOperation[]
   supplierPayments SupplierPayment[]
   sales Sale[] @relation("SaleEmployee")
@@ -116,6 +118,7 @@ model Store {
   incomingTransfers Transfer[] @relation("TransferDestination")
   expenses Expense[]
   cashShifts CashShift[]
+  employeeShifts EmployeeShift[]
   cashOperations CashOperation[]
   supplierPayments SupplierPayment[]
   sales Sale[]
@@ -500,6 +503,8 @@ enum CashShiftStatus {
 }
 
 model CashShift {
+  sharedDrawer      Boolean         @default(false)
+  employeeShifts    EmployeeShift[]
   orderPayments OrderPayment[]
   id                String          @id @default(uuid()) @db.Uuid
   storeId           String          @db.Uuid
@@ -523,7 +528,7 @@ model CashShift {
   operations        CashOperation[]
   sales             Sale[]
   saleReturns       SaleReturn[]
-  rewardPayout EmployeeRewardPayout?
+  rewardPayouts EmployeeRewardPayout[]
   receiptlessReturns ReceiptlessReturn[]
 
   @@index([storeId, status, openedAt])
@@ -539,6 +544,8 @@ enum CashOperationType {
 }
 
 model CashOperation {
+  employeeShiftId String? @db.Uuid
+  employeeShift EmployeeShift? @relation(fields: [employeeShiftId], references: [id])
   id          String            @id @default(uuid()) @db.Uuid
   cashShiftId String            @db.Uuid
   cashShift   CashShift         @relation(fields: [cashShiftId], references: [id])
@@ -556,6 +563,8 @@ model CashOperation {
   @@unique([sourceType, sourceId])
   @@index([storeId, createdAt])
   @@index([cashShiftId, createdAt])
+  @@index([employeeShiftId])
+
 }
 
 model SupplierPayment {
@@ -636,7 +645,9 @@ model EmployeeRewardTransaction {
 
 model EmployeeRewardPayout {
   id                String @id @default(uuid()) @db.Uuid
-  cashShiftId       String @unique @db.Uuid
+  cashShiftId       String @db.Uuid
+  employeeShiftId   String? @unique @db.Uuid
+  employeeShift     EmployeeShift? @relation(fields: [employeeShiftId], references: [id])
   cashShift         CashShift @relation(fields: [cashShiftId], references: [id])
   employeeId        String @db.Uuid
   employee          User @relation(fields: [employeeId], references: [id])
@@ -682,6 +693,8 @@ enum SaleStatus {
 }
 
 model Sale {
+  employeeShiftId String? @db.Uuid
+  employeeShift EmployeeShift? @relation(fields: [employeeShiftId], references: [id])
   customerOrder CustomerOrder?
   id             String        @id @default(uuid()) @db.Uuid
   operationId    String        @unique @db.Uuid
@@ -719,9 +732,13 @@ model Sale {
   @@index([storeId, createdAt])
   @@index([customerId, createdAt])
   @@index([sellerId, createdAt])
+  @@index([employeeShiftId])
+
 }
 
 model SaleReturn {
+  employeeShiftId String? @db.Uuid
+  employeeShift EmployeeShift? @relation(fields: [employeeShiftId], references: [id])
   id             String    @id @default(uuid()) @db.Uuid
   operationId    String    @unique @db.Uuid
   saleId         String    @db.Uuid
@@ -741,6 +758,8 @@ model SaleReturn {
 
   @@index([storeId, createdAt])
   @@index([saleId, createdAt])
+  @@index([employeeShiftId])
+
 }
 
 model SaleReturnItem {
@@ -760,6 +779,8 @@ model SaleReturnItem {
 
 // A return accepted without the original receipt; always refunded in cash from the till's open shift.
 model ReceiptlessReturn {
+  employeeShiftId String? @db.Uuid
+  employeeShift EmployeeShift? @relation(fields: [employeeShiftId], references: [id])
   id          String    @id @default(uuid()) @db.Uuid
   operationId String    @unique @db.Uuid
   storeId     String    @db.Uuid
@@ -776,6 +797,8 @@ model ReceiptlessReturn {
 
   @@index([storeId, createdAt])
   @@index([cashShiftId])
+  @@index([employeeShiftId])
+
 }
 
 model SaleReturnPayment {
@@ -850,6 +873,8 @@ model CustomerDebtEntry {
 }
 
 model CustomerPayment {
+  employeeShiftId String? @db.Uuid
+  employeeShift EmployeeShift? @relation(fields: [employeeShiftId], references: [id])
   id              String            @id @default(uuid()) @db.Uuid
   operationId     String            @unique @db.Uuid
   customerId      String            @db.Uuid
@@ -867,6 +892,8 @@ model CustomerPayment {
 
   @@index([customerId, createdAt])
   @@index([storeId, createdAt])
+  @@index([employeeShiftId])
+
 }
 
 model CustomerComment {
@@ -1210,4 +1237,49 @@ model GiftCardTransaction {
 
   @@index([giftCardId, createdAt])
   @@index([paymentId])
+}
+
+// Personal work sessions share the store's one physical cash drawer.
+model EmployeeShift {
+  legacyBindings EmployeeShiftLegacyBinding[]
+  id String @id @default(uuid()) @db.Uuid
+  storeId String @db.Uuid
+  store Store @relation(fields: [storeId], references: [id])
+  cashShiftId String @db.Uuid
+  cashShift CashShift @relation(fields: [cashShiftId], references: [id])
+  employeeId String @db.Uuid
+  employee User @relation("EmployeeShiftOwner", fields: [employeeId], references: [id])
+  openedDeviceId String
+  status CashShiftStatus @default(OPEN)
+  openedAt DateTime @default(now())
+  closedAt DateTime?
+  closedById String? @db.Uuid
+  closedBy User? @relation("EmployeeShiftCloser", fields: [closedById], references: [id])
+  closingComment String?
+  closingCashMinor Decimal? @db.Decimal(18, 0)
+  sales Sale[]
+  returns SaleReturn[]
+  receiptlessReturns ReceiptlessReturn[]
+  customerPayments CustomerPayment[]
+  operations CashOperation[]
+  rewardPayout EmployeeRewardPayout?
+
+  @@index([storeId, employeeId, openedAt])
+  @@index([cashShiftId, status])
+}
+
+// Immutable aliases for a pre-upgrade till's current work period. They are never
+// rebound to a later personal shift, including when old offline sales arrive.
+model EmployeeShiftLegacyBinding {
+  id String @id @default(uuid()) @db.Uuid
+  storeId String @db.Uuid
+  cashShiftId String @db.Uuid
+  deviceId String
+  employeeId String @db.Uuid
+  employeeShiftId String @db.Uuid
+  employeeShift EmployeeShift @relation(fields: [employeeShiftId], references: [id])
+  createdAt DateTime @default(now())
+
+  @@unique([cashShiftId, deviceId, employeeId])
+  @@index([storeId, deviceId, employeeId])
 }

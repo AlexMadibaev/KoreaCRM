@@ -425,6 +425,7 @@ export class OrdersService {
     tx: Prisma.TransactionClient,
     storeId: string,
     cashShiftId: string | undefined,
+    actorId: string,
   ) {
     const shift = cashShiftId
       ? await tx.cashShift.findFirst({
@@ -435,7 +436,9 @@ export class OrdersService {
       throw new BadRequestException(
         'Выберите открытую кассовую смену этого магазина.',
       );
-    return shift;
+    const personal = shift.sharedDrawer ? await tx.employeeShift.findFirst({ where: { cashShiftId: shift.id, employeeId: actorId, status: 'OPEN' } }) : null;
+    if (shift.sharedDrawer && !personal) throw new BadRequestException('Откройте свою личную смену в магазине заказа.');
+    return { ...shift, employeeShiftId: personal?.id, salesDeviceId: personal?.openedDeviceId ?? shift.deviceId };
   }
 
   async pay(
@@ -475,7 +478,7 @@ export class OrdersService {
           'Смена указывается только для наличной предоплаты.',
         );
       if (method.kind === 'CASH')
-        await this.requireShift(tx, storeId, input.cashShiftId);
+        await this.requireShift(tx, storeId, input.cashShiftId, actorId);
       const amount = new Prisma.Decimal(input.amountMinor);
       const paid = order.paidMinor.plus(amount);
       if (paid.gt(order.totalMinor))
@@ -533,8 +536,8 @@ export class OrdersService {
         throw new ConflictException(
           'Перед выдачей подтвердите и полностью оплатите заказ.',
         );
-      const shift = await this.requireShift(tx, storeId, input.cashShiftId);
-      if (shift.openedById !== actorId)
+      const shift = await this.requireShift(tx, storeId, input.cashShiftId, actorId);
+      if (!shift.sharedDrawer && shift.openedById !== actorId)
         throw new BadRequestException('Выдайте заказ в своей кассовой смене.');
       this.requireActiveStore(order);
       const paymentTotals = new Map<string, Prisma.Decimal>();
@@ -551,7 +554,8 @@ export class OrdersService {
         storeId,
         {
           operationId: input.operationId,
-          deviceId: shift.deviceId,
+          deviceId: shift.salesDeviceId,
+          employeeShiftId: shift.employeeShiftId,
           cashShiftId: shift.id,
           customerId: order.customerId ?? undefined,
           comment: `Заказ №${order.number}`,
@@ -625,7 +629,7 @@ export class OrdersService {
           throw new BadRequestException(
             'Нет права проводить наличные операции.',
           );
-        await this.requireShift(tx, storeId, input.cashShiftId);
+        await this.requireShift(tx, storeId, input.cashShiftId, actorId);
       }
       if (order.status !== 'DRAFT') await this.reserve(tx, order, true);
       for (const payment of order.payments) {

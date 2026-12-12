@@ -39,5 +39,5 @@ export class CustomersController {
 export class CustomerPaymentsController {
   constructor(private readonly service: CustomersService) {}
   @Get() @RequirePermission('customers.view') list(@Param('storeId', ParseUUIDPipe) storeId: string, @Param('customerId', ParseUUIDPipe) customerId: string) { return this.service.payments(storeId, customerId); }
-  @Post() @RequirePermission('finance.customer_pay') pay(@Param('storeId', ParseUUIDPipe) storeId: string, @Param('customerId', ParseUUIDPipe) customerId: string, @Body() body: unknown, @Req() req: AuthorizedRequest) { return this.service.payDebt(storeId, customerId, parseInput(debtPaymentSchema, body), req.access.userId); }
+  @Post() @RequirePermission('finance.customer_pay') pay(@Param('storeId', ParseUUIDPipe) storeId: string, @Param('customerId', ParseUUIDPipe) customerId: string, @Body() body: unknown, @Req() req: AuthorizedRequest) { return this.service.payDebt(storeId, customerId, parseInput(debtPaymentSchema, body), req.access.userId, req.access.posDeviceId, !req.access.posDeviceId && req.access.permissions.includes('finance.view')); }
 }

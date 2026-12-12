@@ -6,6 +6,8 @@ import { MoneyInput, formatCurrencyMinor as money } from '@koreacrm/ui';
 import { CatalogShell } from '../../components/catalog-shell';
 import { OrderEditor } from '../../components/order-editor';
 import { api, queryString, type Page } from '../../lib/api';
+import { availableOrderShifts } from '../../lib/employee-shifts';
+import { useEmployeeShift } from '../../lib/use-employee-shift';
 import {
   orderStatusLabels,
   paymentStatusLabels,
@@ -15,7 +17,7 @@ import {
 
 type Store = { id: string; name: string };
 type Method = { id: string; name: string; kind: string; active: boolean };
-type Shift = { id: string; deviceId: string; openedById: string };
+type Shift = { id: string; deviceId: string; openedById: string; sharedDrawer?: boolean };
 const eventLabels: Record<string, string> = {
   ORDER_CREATED: 'Создан черновик',
   ORDER_EDITED: 'Изменён черновик',
@@ -64,6 +66,12 @@ export default function OrdersPage() {
   const [error, setError] = useState('');
   const can = (permission: string) =>
     me?.permissions.includes(permission) ?? false;
+  const employeeShift = useEmployeeShift(storeId, can('finance.cash_view'), refresh);
+
+  useEffect(() => {
+    const available = availableOrderShifts(shifts, me?.userId, employeeShift.context);
+    setShiftId(previous => available.some(shift => shift.id === previous) ? previous : available.find(shift => shift.id === employeeShift.personal?.id)?.id ?? '');
+  }, [shifts, me?.userId, employeeShift.context, employeeShift.personal?.id]);
 
   function chooseStore(id: string) {
     currentStore.current = id;
@@ -220,7 +228,8 @@ export default function OrdersPage() {
   const method = methods.find((method) => method.id === methodId);
   const activeOrder =
     selected && ['CONFIRMED', 'READY'].includes(selected.status);
-  const ownShifts = shifts.filter((shift) => shift.openedById === me?.userId);
+  const ownShifts = availableOrderShifts(shifts, me?.userId, employeeShift.context);
+  const selectedShiftId = ownShifts.some(shift => shift.id === shiftId) ? shiftId : '';
   const paymentChanged = () => setPaymentId(crypto.randomUUID());
 
   return (
@@ -471,7 +480,7 @@ export default function OrdersPage() {
                   Кассовая смена
                   <select
                     className="mt-1 w-full rounded border p-2"
-                    value={shiftId}
+                    value={selectedShiftId}
                     onChange={(event) => {
                       setShiftId(event.target.value);
                       setCompletionId(crypto.randomUUID());
@@ -482,11 +491,13 @@ export default function OrdersPage() {
                     <option value="">Выберите открытую смену</option>
                     {ownShifts.map((shift) => (
                       <option key={shift.id} value={shift.id}>
-                        {shift.deviceId}
+                        {shift.sharedDrawer ? 'Общий ящик · ваша личная смена' : shift.deviceId}
                       </option>
                     ))}
                   </select>
                   <small>Для наличных операций и выдачи заказа.</small>
+                  {!employeeShift.loading && !employeeShift.personal && (shifts.some(shift => shift.sharedDrawer) || !ownShifts.length) && <p className="mt-2 text-sm">Для работы с заказом откройте свою личную смену. <Link className="underline" href="/pos/" target="_blank" rel="noopener noreferrer">Открыть веб-кассу</Link></p>}
+                  {employeeShift.error && <p role="alert">{employeeShift.error}</p>}
                 </label>
               )}
               {activeOrder &&
@@ -501,7 +512,7 @@ export default function OrdersPage() {
                         paymentMethodId: methodId,
                         amountMinor: amount,
                         ...(method?.kind === 'CASH'
-                          ? { cashShiftId: shiftId }
+                          ? { cashShiftId: selectedShiftId }
                           : {}),
                       });
                     }}
@@ -548,7 +559,7 @@ export default function OrdersPage() {
                         busy ||
                         !methodId ||
                         BigInt(amount || '0') <= 0n ||
-                        (method?.kind === 'CASH' && !shiftId)
+                        (method?.kind === 'CASH' && !selectedShiftId)
                       }
                       className="ks-button ks-button--primary"
                     >
@@ -561,12 +572,12 @@ export default function OrdersPage() {
                 can('orders.fulfill') &&
                 can('sales.create') && (
                   <button
-                    disabled={busy || !shiftId}
+                    disabled={busy || !selectedShiftId}
                     className="ks-button ks-button--primary"
                     onClick={() =>
                       void action('/complete', {
                         operationId: completionId,
-                        cashShiftId: shiftId,
+                        cashShiftId: selectedShiftId,
                       })
                     }
                   >
@@ -608,7 +619,7 @@ export default function OrdersPage() {
                         ...(selected.payments.some(
                           (payment) => payment.paymentMethod.kind === 'CASH',
                         )
-                          ? { cashShiftId: shiftId }
+                          ? { cashShiftId: selectedShiftId }
                           : {}),
                       })
                     }

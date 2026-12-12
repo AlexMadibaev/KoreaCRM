@@ -1,3 +1,4 @@
+import { employeeShiftForReplay, legacyEmployeeBinding, requireEmployeeShift } from '../finance/employee-shift-policy';
 import { paymentMethodStoreFilter } from './payment-method-scope';
 import { createHash, randomUUID } from 'node:crypto';
 import { BadRequestException, ConflictException, ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
@@ -237,7 +238,7 @@ export class SalesService {
     for (const { kind, ...payment } of tenders) {
       const record = await tx.payment.create({ data: { ...payment, saleId: sale.id, createdAt: sale.createdAt } });
       if (kind === 'CASH' && shift) await tx.cashOperation.create({ data: {
-        cashShiftId: shift.id, storeId, employeeId: sale.employeeId, type: 'SALE', amountMinor: payment.amountMinor,
+        cashShiftId: shift.id, employeeShiftId: sale.employeeShiftId, storeId, employeeId: sale.employeeId, type: 'SALE', amountMinor: payment.amountMinor,
         sourceType: 'SALE_PAYMENT', sourceId: record.id, createdAt: sale.createdAt,
       } });
     }
@@ -290,21 +291,22 @@ export class SalesService {
       try { return await this.db.$transaction(async tx => {
         const existing = await tx.receiptlessReturn.findUnique({ where: { operationId: input.operationId }, include: { product: { select: { name: true, sku: true } } } });
         if (existing) {
-          if (existing.storeId !== storeId || existing.deviceId !== input.deviceId || existing.cashShiftId !== input.cashShiftId || existing.productId !== input.productId || existing.quantity !== input.quantity || !existing.amountMinor.eq(input.amountMinor) || existing.reason !== input.reason) throw new ConflictException('Operation ID was used for another return');
+          const replayEmployeeShiftId = await employeeShiftForReplay(tx, storeId, actorId, input.deviceId, input.cashShiftId, input.employeeShiftId);
+          if (existing.storeId !== storeId || existing.employeeId !== actorId || existing.deviceId !== input.deviceId || existing.cashShiftId !== input.cashShiftId || (existing.employeeShiftId ?? null) !== (replayEmployeeShiftId ?? null) || existing.productId !== input.productId || existing.quantity !== input.quantity || !existing.amountMinor.eq(input.amountMinor) || existing.reason !== input.reason) throw new ConflictException('Operation ID was used for another return');
           return existing;
         }
         const device = await tx.posDevice.findUnique({ where: { deviceId: input.deviceId } });
         if (!device || device.storeId !== storeId || device.status !== 'ACTIVE') throw new ConflictException('POS device is not active in this store');
-        if (!await tx.cashShift.findFirst({ where: { id: input.cashShiftId, storeId, deviceId: input.deviceId, status: 'OPEN' } })) throw new ConflictException('Device has no matching open cash shift');
+        const employeeShiftId = await requireEmployeeShift(tx, storeId, input.cashShiftId, actorId, input.deviceId, input.employeeShiftId);
         if (!await tx.product.findFirst({ where: { id: input.productId, deletedAt: null }, select: { id: true } })) throw new NotFoundException('Product not found');
         const amount = new Prisma.Decimal(input.amountMinor);
         // Without a receipt the refund cannot exceed what the goods cost today.
         const settings = await tx.storeProductSettings.findUnique({ where: { storeId_productId: { storeId, productId: input.productId } } });
         if (settings?.priceMinor === null || settings?.priceMinor === undefined) throw new ConflictException('Product has no price in this store');
         if (amount.gt(new Prisma.Decimal(settings.priceMinor).mul(input.quantity))) throw new ConflictException('Refund exceeds current product price');
-        const record = await tx.receiptlessReturn.create({ data: { operationId: input.operationId, storeId, deviceId: input.deviceId, cashShiftId: input.cashShiftId, employeeId: actorId, productId: input.productId, quantity: input.quantity, amountMinor: amount, reason: input.reason }, include: { product: { select: { name: true, sku: true } } } });
+        const record = await tx.receiptlessReturn.create({ data: { employeeShiftId, operationId: input.operationId, storeId, deviceId: input.deviceId, cashShiftId: input.cashShiftId, employeeId: actorId, productId: input.productId, quantity: input.quantity, amountMinor: amount, reason: input.reason }, include: { product: { select: { name: true, sku: true } } } });
         await this.stock.applyMovementInTransaction(tx, { storeId, productId: input.productId, type: 'RETURN', delta: input.quantity, sourceType: 'RECEIPTLESS_RETURN', sourceId: record.id, actorId, comment: input.reason });
-        await this.finance.postCashInTransaction(tx, { storeId, shiftId: input.cashShiftId, actorId, type: 'WITHDRAWAL', amount: amount.neg(), sourceType: 'RECEIPTLESS_RETURN', sourceId: record.id, comment: input.reason });
+        await this.finance.postCashInTransaction(tx, { storeId, shiftId: input.cashShiftId, employeeShiftId, actorId, type: 'WITHDRAWAL', amount: amount.neg(), sourceType: 'RECEIPTLESS_RETURN', sourceId: record.id, comment: input.reason });
         await tx.auditLog.create({ data: { userId: actorId, action: 'RECEIPTLESS_RETURN_CREATED', entityType: 'ReceiptlessReturn', entityId: record.id, newValue: { productId: input.productId, quantity: input.quantity, amountMinor: input.amountMinor, reason: input.reason, cashShiftId: input.cashShiftId } } });
         await tx.posDevice.update({ where: { deviceId: input.deviceId }, data: { lastActivityAt: new Date() } });
         return record;
@@ -318,7 +320,8 @@ export class SalesService {
       try { return await this.db.$transaction(async tx => {
         const existing = await tx.saleReturn.findUnique({ where: { operationId: input.operationId }, include: { items: true } });
         if (existing) {
-          if (existing.storeId !== storeId || existing.saleId !== id || existing.deviceId !== input.deviceId || existing.cashShiftId !== input.cashShiftId || existing.reason !== input.reason) throw new ConflictException('Operation ID was used for another return');
+          const replayEmployeeShiftId = await employeeShiftForReplay(tx, storeId, actorId, input.deviceId, input.cashShiftId, input.employeeShiftId);
+          if (existing.storeId !== storeId || existing.employeeId !== actorId || existing.saleId !== id || existing.deviceId !== input.deviceId || existing.cashShiftId !== input.cashShiftId || (existing.employeeShiftId ?? null) !== (replayEmployeeShiftId ?? null) || existing.reason !== input.reason) throw new ConflictException('Operation ID was used for another return');
           if (input.items && (input.items.length !== existing.items.length || input.items.some(line => !existing.items.some(saved => saved.saleItemId === line.saleItemId && saved.quantity === line.quantity)))) throw new ConflictException('Operation ID was used for different return items');
           return tx.sale.findUniqueOrThrow({ where: { id }, include: saleInclude });
         }
@@ -345,11 +348,12 @@ export class SalesService {
         if (amount.lt(0)) throw new ConflictException('Return amount cannot be negative');
         const device = await tx.posDevice.findUnique({ where: { deviceId: input.deviceId } });
         if (!device || device.storeId !== storeId || device.status !== 'ACTIVE') throw new ConflictException('POS device is not active in this store');
-        const shift = await tx.cashShift.findFirst({ where: { id: input.cashShiftId, storeId, deviceId: input.deviceId, status: 'OPEN' } });
+        const employeeShiftId = await requireEmployeeShift(tx, storeId, input.cashShiftId, actorId, input.deviceId, input.employeeShiftId);
+        const shift = await tx.cashShift.findFirst({ where: { id: input.cashShiftId, storeId, status: 'OPEN' } });
         if (!shift) throw new ConflictException('Device has no matching open cash shift');
         const buyer = sale.customerId ? await tx.customer.findUniqueOrThrow({ where: { id: sale.customerId } }) : null;
         const refunds = amount.gt(0) ? allocateRefund(sale.payments, sale.returns, amount, buyer?.debtBalanceMinor ?? new Prisma.Decimal(0)) : [];
-        const record = await tx.saleReturn.create({ data: { operationId: input.operationId, saleId: id, storeId, deviceId: input.deviceId, cashShiftId: input.cashShiftId, employeeId: actorId, amountMinor: amount, costMinor: cost, profitMinor: amount.minus(cost), reason: input.reason } });
+        const record = await tx.saleReturn.create({ data: { employeeShiftId, operationId: input.operationId, saleId: id, storeId, deviceId: input.deviceId, cashShiftId: input.cashShiftId, employeeId: actorId, amountMinor: amount, costMinor: cost, profitMinor: amount.minus(cost), reason: input.reason } });
         for (const line of lines) {
           const returnItem = await tx.saleReturnItem.create({ data: { saleReturnId: record.id, saleItemId: line.item.id, quantity: line.quantity, amountMinor: line.amount, costMinor: line.cost, profitMinor: line.profit } });
           await this.stock.applyMovementInTransaction(tx, { storeId, productId: line.item.productId, type: 'RETURN', delta: line.quantity, sourceType: 'SALE_RETURN_ITEM', sourceId: returnItem.id, actorId, comment: input.reason });
@@ -364,7 +368,7 @@ export class SalesService {
         }
         const refundOf = (kind: string) => sum(refunds.filter(part => part.kind === kind).map(part => part.amount));
         const cashRefund = refundOf('CASH');
-        if (cashRefund.gt(0)) await this.finance.postCashInTransaction(tx, { storeId, shiftId: input.cashShiftId, actorId, type: 'WITHDRAWAL', amount: cashRefund.neg(), sourceType: 'SALE_RETURN', sourceId: record.id, comment: input.reason });
+        if (cashRefund.gt(0)) await this.finance.postCashInTransaction(tx, { storeId, shiftId: input.cashShiftId, employeeShiftId, actorId, type: 'WITHDRAWAL', amount: cashRefund.neg(), sourceType: 'SALE_RETURN', sourceId: record.id, comment: input.reason });
         const debtRefund = refundOf('DEBT');
         if (debtRefund.gt(0) && buyer) {
           const balance = buyer.debtBalanceMinor.minus(debtRefund);
@@ -536,14 +540,24 @@ export class SalesService {
     }
     if (cash.gt(0) && !input.cashShiftId) throw new BadRequestException('Cash shift is required for cash sales');
     let cashShiftId = input.cashShiftId;
-    if (cashShiftId && !await tx.cashShift.findFirst({ where: { id: cashShiftId, storeId, deviceId: input.deviceId, status: 'OPEN' } })) {
-      // A queued non-cash sale may arrive after its shift was closed; it then stays outside any shift.
-      if (cash.gt(0) || !offlineSale) throw new ConflictException('Device has no matching open cash shift');
-      cashShiftId = undefined;
+    let employeeShiftId: string | undefined;
+    if (cashShiftId) {
+      const drawer = await tx.cashShift.findFirst({ where: { id: cashShiftId, storeId } });
+      if (!drawer || drawer.status !== 'OPEN' || (!drawer.sharedDrawer && drawer.deviceId !== input.deviceId)) {
+        // Only old, non-personal noncash receipts may be accepted outside their closed drawer.
+        if (cash.gt(0) || !offlineSale || drawer?.sharedDrawer || input.employeeShiftId) throw new ConflictException('Device has no matching open cash shift');
+        cashShiftId = undefined;
+      }
     }
+    if (!cashShiftId && !input.employeeShiftId) {
+      cashShiftId = (await legacyEmployeeBinding(tx, storeId, actorId, input.deviceId))?.cashShiftId;
+      if (!cashShiftId && await legacyEmployeeBinding(tx, storeId, actorId, input.deviceId, undefined, false)) throw new ConflictException('Личная смена старой кассы закрыта. Обновите кассу и откройте свою смену.');
+    }
+    if (cashShiftId) employeeShiftId = await requireEmployeeShift(tx, storeId, cashShiftId, actorId, input.deviceId, input.employeeShiftId);
+    else if (input.employeeShiftId || await tx.cashShift.findFirst({ where: { storeId, sharedDrawer: true }, select: { id: true } })) throw new ConflictException('Для продажи откройте свою личную смену.');
     // Receipts get the next number in their store; a concurrent sale makes the transaction retry.
     const sequence = ((await tx.sale.aggregate({ where: { storeId }, _max: { sequence: true } }))._max.sequence ?? 0) + 1;
-    const sale = await tx.sale.create({ data: { operationId: input.operationId, requestHash, number: String(sequence), sequence, storeId, deviceId: input.deviceId, cashShiftId, customerId: input.customerId, employeeId: actorId, sellerId: seller?.id ?? null, comment: input.comment || null, subtotalMinor: subtotal, discountMinor: discount, totalMinor: total, costMinor: cost, profitMinor: total.minus(cost), debtMinor: debt } });
+    const sale = await tx.sale.create({ data: { employeeShiftId, operationId: input.operationId, requestHash, number: String(sequence), sequence, storeId, deviceId: input.deviceId, cashShiftId, customerId: input.customerId, employeeId: actorId, sellerId: seller?.id ?? null, comment: input.comment || null, subtotalMinor: subtotal, discountMinor: discount, totalMinor: total, costMinor: cost, profitMinor: total.minus(cost), debtMinor: debt } });
     for (const line of lines) {
       const saleItem = await tx.saleItem.create({ data: { saleId: sale.id, productId: line.productId, quantity: line.quantity, priceMinor: line.priceMinor, purchasePriceMinor: line.purchasePriceMinor, discountMinor: line.discountMinor, totalMinor: line.totalMinor, profitMinor: line.profitMinor, batchId: line.batchId } });
       if (line.costMissing) await tx.auditLog.create({ data: { userId: actorId, action: 'PURCHASE_COST_MISSING', entityType: 'SaleItem', entityId: saleItem.id, newValue: { saleId: sale.id, productId: line.productId, sku: line.sku } } });
@@ -562,7 +576,7 @@ export class SalesService {
         const prepaid = Prisma.Decimal.min(prepaidCash, amount);
         prepaidCash = prepaidCash.minus(prepaid);
         const cashNow = amount.minus(prepaid);
-        if (cashNow.gt(0)) await this.finance.postCashInTransaction(tx, { storeId, shiftId: input.cashShiftId!, actorId, type: 'SALE', amount: cashNow, sourceType: 'SALE_PAYMENT', sourceId: payment.id });
+        if (cashNow.gt(0)) await this.finance.postCashInTransaction(tx, { storeId, shiftId: cashShiftId!, employeeShiftId, actorId, type: 'SALE', amount: cashNow, sourceType: 'SALE_PAYMENT', sourceId: payment.id });
       }
     }
     if (customer) {

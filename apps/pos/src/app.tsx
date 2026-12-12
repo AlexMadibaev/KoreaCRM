@@ -9,7 +9,7 @@ import { lookupBarcode } from './barcode-lookup';
 import { createScannerInput } from './scanner-input';
 import { invoke } from '@tauri-apps/api/core';
 import { Button } from '@koreacrm/ui';
-import type { PosCustomer, PosPage, PosPaymentMethod, PosProduct, PosSale, PosSettings, PosShift, PosStock, PosStore, PosPasswordContext } from '@koreacrm/types';
+import type { PosCustomer, PosPage, PosPaymentMethod, PosProduct, PosSale, PosSettings, PosShift, PosEmployeeShiftContext, PosStock, PosStore, PosPasswordContext } from '@koreacrm/types';
 import { calculateCartWithDiscount, discountBasisPoints, formatMinor, validatePayments } from './calculations';
 import { loyaltyPercent, usesNewRules, type LoyaltySettings } from './loyalty';
 import { buildEscPosReceipt } from './escpos';
@@ -17,7 +17,7 @@ import { hasDesktopCache, readCachedCustomers, readCachedProducts, readCatalogCa
 import { enqueueSale, listSyncQueue, retryConflictSale, setSyncStatus, syncQueueSummary, type QueueEntry, type QueueSummary } from './sync-queue';
 import { drainQueue, readyForRetry } from './queue-drain';
 import { clearOfflineSession, markOfflineSessionReady, matchOfflineCode, passwordVerifier, readOfflineCodeSessions, readOfflineSession, sameVerifier, saveOfflineCodeSession, saveOfflineSession, type OfflineSession } from './offline-session';
-import { projectShiftCash } from './shift-projection';
+import { hasUnsentShiftSales, projectShiftCash, saleBelongsToShift } from './shift-projection';
 import { queuedSaleDetails } from './queued-sale-details';
 import { isLocalServerUrl, normalizeServerUrl } from './server-url';
 import { DebtsModal, JournalModal, ShiftsScreen } from './cloud-screens';
@@ -42,7 +42,7 @@ const CameraCodeScanner = lazy(() => import('./camera-code-scanner').then(module
 type Overlay = null | 'pay' | 'customer' | 'customerCreate' | 'queue' | 'discount' | 'openShift' | 'menu' | 'more' | 'catalogMode' | 'returnReason';
 
 type Line = { product: Pick<PosProduct, 'id' | 'name' | 'sku' | 'brandId' | 'categoryId'>; imageKey?: string; quantity: number; available: number; priceMinor: number; discountMinor: string };
-type SaleRequest = { operationId: string; deviceId: string; cashShiftId?: string; customerId?: string; sellerId?: string; comment?: string; manualDiscount?: boolean; items: { productId: string; quantity: number; priceMinor: string; discountMinor: string }[]; payments: { paymentMethodId: string; amountMinor: string; reference?: string }[] };
+type SaleRequest = { operationId: string; deviceId: string; cashShiftId?: string; employeeShiftId?: string; customerId?: string; sellerId?: string; comment?: string; manualDiscount?: boolean; items: { productId: string; quantity: number; priceMinor: string; discountMinor: string }[]; payments: { paymentMethodId: string; amountMinor: string; reference?: string }[] };
 type PendingSale = { storeId: string; request: SaleRequest };
 const defaultApiUrl = import.meta.env.VITE_API_URL ?? (import.meta.env.VITE_MOBILE_POS === 'true' ? `${window.location.origin}/api` : '');
 const apiUrlKey = 'koreacrm-pos-api-url-v1';
@@ -173,6 +173,7 @@ export function App({ cabinetLaunch }: { cabinetLaunch?: CabinetPosBoot } = {}) 
   const reconnectingRef = useRef(false);
   const syncBusyRef = useRef(false);
   const [stores, setStores] = useState<PosStore[]>([]), [storeId, setStoreId] = useState(''), [deviceReady, setDeviceReady] = useState(false), [shift, setShift] = useState<PosShift | null>(null);
+  const shiftStateRevision = useRef(0);
   const [methods, setMethods] = useState<PosPaymentMethod[]>([]), [customers, setCustomers] = useState<PosCustomer[]>([]), [customerSearch, setCustomerSearch] = useState(''), [customerId, setCustomerId] = useState('');
   const [loyalty, setLoyalty] = useState<LoyaltySettings | null>(null);
   const [search, setSearch] = useState(''), [products, setProducts] = useState<CatalogItem[]>([]), [cart, setCart] = useState<Line[]>([]);
@@ -196,9 +197,9 @@ export function App({ cabinetLaunch }: { cabinetLaunch?: CabinetPosBoot } = {}) 
   useEffect(() => {
     if (!shift || offlineSignedIn || !storeId) { setShiftNumber(0); return; }
     let active = true;
-    client.get<PosPage<PosShift>>(`/stores/${storeId}/finance/cash-shifts?limit=100`).then(page => { const index = page.items.findIndex(item => item.id === shift.id); if (active) setShiftNumber(index >= 0 ? page.total - index : 0); }).catch(() => undefined);
+    client.get<PosPage<PosShift>>(`/stores/${storeId}/employee-shifts?limit=100`).then(page => { const index = page.items.findIndex(item => item.id === shift.employeeShiftId); if (active) setShiftNumber(index >= 0 ? page.total - index : 0); }).catch(() => undefined);
     return () => { active = false; };
-  }, [client, shift?.id, storeId, offlineSignedIn]);
+  }, [client, shift?.employeeShiftId, storeId, offlineSignedIn]);
   const selectedCustomer = customers.find(customer => customer.id === customerId);
   const managerSession = can('settings.edit') || can('finance.view') || can('sales.return_no_receipt');
   const draftKey = userId && storeId ? `koreacrm-pos-idle-draft-v1:${JSON.stringify([clientBaseUrl, deviceId, storeId, userId])}` : '';
@@ -295,7 +296,8 @@ export function App({ cabinetLaunch }: { cabinetLaunch?: CabinetPosBoot } = {}) 
     window.setTimeout(() => focusSearch(), 0);
   }
   const cartQuantities = Object.fromEntries(cart.map(line => [line.product.id, line.quantity]));
-  const projectedShift = shift ? projectShiftCash(shift.expectedCashMinor, shift.id, methods.filter(method => method.kind === 'CASH').map(method => method.id), queueEntries) : null;
+  const projectedShift = shift ? projectShiftCash(shift.expectedCashMinor, shift.id, methods.filter(method => method.kind === 'CASH').map(method => method.id), queueEntries, shift.employeeShiftId) : null;
+  const hasCurrentShiftQueue = Boolean(shift && (hasUnsentShiftSales(shift.id, shift.employeeShiftId, queueEntries) || pending && pending.storeId === storeId && saleBelongsToShift(pending.request, shift.id, shift.employeeShiftId)));
 
   function activateReceipt(receipt: ParkedReceipt<Line, PosCustomer>) {
     if (receipt.customer) setCustomers(current => current.some(value => value.id === receipt.customer!.id) ? current : [receipt.customer!, ...current]);
@@ -529,8 +531,8 @@ export function App({ cabinetLaunch }: { cabinetLaunch?: CabinetPosBoot } = {}) 
       else if (outcome.synced) setServerReachable(true);
       if (outcome.synced && shift && can('finance.cash_view')) {
         try {
-          const page = await client.get<PosPage<PosShift>>(`/stores/${storeId}/finance/cash-shifts?limit=100`);
-          const refreshed = page.items.find(value => value.id === shift.id && value.status === 'OPEN') ?? null;
+          const page = await client.get<PosEmployeeShiftContext>(`/stores/${storeId}/employee-shifts/current`);
+          const refreshed = page.current;
           setShift(refreshed);
           const store = stores.find(value => value.id === storeId);
           if (store && hasDesktopCache()) await markOfflineSessionReady(deviceId, apiUrl.trim().replace(/\/+$/, ''), login, store, refreshed);
@@ -540,6 +542,19 @@ export function App({ cabinetLaunch }: { cabinetLaunch?: CabinetPosBoot } = {}) 
     } catch (caught) { setQueueNotice(`Не удалось проверить сохранённые продажи: ${message(caught)}`); }
     finally { syncBusyRef.current = false; }
   }, [signedIn, offlineSignedIn, offlineNetwork, deviceReady, userId, storeId, client, refreshQueueSummary, shift, permissions, stores, deviceId, apiUrl, login, loginMode]);
+  useEffect(() => {
+    if (!signedIn || offlineSignedIn || !deviceReady || !storeId || !permissions.includes('finance.cash_view')) return;
+    let active = true;
+    const timer = window.setInterval(() => {
+      if (!navigator.onLine) return;
+      const revision = shiftStateRevision.current;
+      void client.get<PosEmployeeShiftContext>(`/stores/${storeId}/employee-shifts/current`).then(value => {
+        if (active && revision === shiftStateRevision.current) { setShift(value.current); void persistShift(value.current); if (!value.current) setReturnMode(false); }
+      }).catch(() => { /* The next poll retries; keep the last known offline shift. */ });
+    }, 15_000);
+    return () => { active = false; window.clearInterval(timer); };
+  }, [signedIn, offlineSignedIn, deviceReady, storeId, client, permissions, stores, deviceId, apiUrl, login]);
+
   async function retryConflict(entry: QueueEntry) {
     if (!deviceReady || offlineSignedIn || !userId || !storeId) return;
     setBusy(true); setError('');
@@ -638,11 +653,11 @@ export function App({ cabinetLaunch }: { cabinetLaunch?: CabinetPosBoot } = {}) 
     void (async () => {
       try {
         await client.post(`/stores/${storeId}/pos-devices`, { deviceId, appVersion });
-        const tasks: Promise<unknown>[] = [can('finance.cash_view') ? client.get<PosPage<PosShift>>(`/stores/${storeId}/finance/cash-shifts?limit=100`) : Promise.resolve({ items: [] })];
+        const tasks: Promise<unknown>[] = [can('finance.cash_view') ? client.get<PosEmployeeShiftContext>(`/stores/${storeId}/employee-shifts/current`) : Promise.resolve({ current: null })];
         if (can('customers.view')) tasks.push(client.get<PosPage<PosCustomer>>('/customers?limit=100'));
         const [shiftPage, customerPage] = await Promise.all(tasks);
         if (!active) return;
-        const opened = (shiftPage as PosPage<PosShift>).items.find(value => value.deviceId === deviceId && value.status === 'OPEN') ?? null;
+        const opened = (shiftPage as PosEmployeeShiftContext).current;
         setShift(opened); setCustomers((customerPage as PosPage<PosCustomer> | undefined)?.items ?? []); setDeviceReady(true); localStorage.setItem(`${savedStoreKey}:${userId}`, storeId);
         if (hasDesktopCache()) await markOfflineSessionReady(deviceId, apiUrl.trim().replace(/\/+$/, ''), login, stores.find(store => store.id === storeId)!, opened).catch(caught => setCacheError(`Локальный вход не готов: ${message(caught)}`));
       } catch (caught) {
@@ -856,7 +871,7 @@ export function App({ cabinetLaunch }: { cabinetLaunch?: CabinetPosBoot } = {}) 
       for (const [index, line] of cart.entries()) {
         const amountMinor = cartTotal.lines[index]!.totalMinor.toString();
         if (amountMinor === '0') { done++; continue; }
-        await client.post(`/stores/${storeId}/sales/returns/no-receipt`, { operationId: crypto.randomUUID(), deviceId, cashShiftId: shift.id, productId: line.product.id, quantity: line.quantity, amountMinor, reason });
+        await client.post(`/stores/${storeId}/sales/returns/no-receipt`, { operationId: crypto.randomUUID(), deviceId, cashShiftId: shift.id, employeeShiftId: shift.employeeShiftId, productId: line.product.id, quantity: line.quantity, amountMinor, reason });
         done++;
       }
       flashNotice(`Возврат оформлен. Выдайте ${formatMinor(cartTotal.total)} смн. наличными.`);
@@ -885,8 +900,8 @@ export function App({ cabinetLaunch }: { cabinetLaunch?: CabinetPosBoot } = {}) 
     if (currentStore && hasDesktopCache()) await markOfflineSessionReady(deviceId, apiUrl.trim().replace(/\/+$/, ''), login, currentStore, value).catch(caught => setCacheError(`Данные смены не сохранены локально: ${message(caught)}`));
   }
   async function refreshShift() {
-    const page = await client.get<PosPage<PosShift>>(`/stores/${storeId}/finance/cash-shifts?limit=100`);
-    const updated = page.items.find(value => value.deviceId === deviceId && value.status === 'OPEN') ?? null;
+    const page = await client.get<PosEmployeeShiftContext>(`/stores/${storeId}/employee-shifts/current`);
+    const updated = page.current;
     setShift(updated); await persistShift(updated);
   }
   async function sendSale(payload: PendingSale): Promise<PosSale> {
@@ -904,8 +919,8 @@ export function App({ cabinetLaunch }: { cabinetLaunch?: CabinetPosBoot } = {}) 
     }
     if (shift && payload.request.cashShiftId) {
       try {
-        const result = await client.get<PosPage<PosShift>>(`/stores/${payload.storeId}/finance/cash-shifts?limit=100`);
-        const updated = result.items.find(value => value.id === shift.id) ?? null; setShift(updated);
+        const result = await client.get<PosEmployeeShiftContext>(`/stores/${payload.storeId}/employee-shifts/current`);
+        const updated = result.current; setShift(updated);
         if (hasDesktopCache()) await markOfflineSessionReady(deviceId, apiUrl.trim().replace(/\/+$/, ''), login, stores.find(store => store.id === storeId)!, updated).catch(caught => setCacheError(`Данные смены не сохранены локально: ${message(caught)}`));
       } catch (caught) {
         setQueueNotice(`Чек принят, но данные смены не обновились: ${message(caught)}`);
@@ -926,7 +941,7 @@ export function App({ cabinetLaunch }: { cabinetLaunch?: CabinetPosBoot } = {}) 
       const rows = parts.map(part => ({ methodId: part.methodId, amountMinor: part.amountMinor.toString(), kind: part.kind }));
       const cash = rows.some(row => row.kind === 'CASH');
       validatePayments(rows, totals.total, customerId || null, cash ? shift?.id ?? null : null, selectedCustomer?.bonusBalanceMinor ?? '0');
-      const request: SaleRequest = { operationId: crypto.randomUUID(), deviceId, ...(shift ? { cashShiftId: shift.id } : {}), ...(customerId ? { customerId } : {}), ...(comment ? { comment } : {}), items: cart.map((line, index) => ({ productId: line.product.id, quantity: line.quantity, priceMinor: String(line.priceMinor), discountMinor: totals.lines[index]!.discountMinor.toString() })), ...(manualMode ? { manualDiscount: true } : {}), payments: parts.map(part => ({ paymentMethodId: part.methodId, amountMinor: part.amountMinor.toString(), ...(part.reference ? { reference: part.reference } : {}) })) };
+      const request: SaleRequest = { operationId: crypto.randomUUID(), deviceId, ...(shift ? { cashShiftId: shift.id, employeeShiftId: shift.employeeShiftId } : {}), ...(customerId ? { customerId } : {}), ...(comment ? { comment } : {}), items: cart.map((line, index) => ({ productId: line.product.id, quantity: line.quantity, priceMinor: String(line.priceMinor), discountMinor: totals.lines[index]!.discountMinor.toString() })), ...(manualMode ? { manualDiscount: true } : {}), payments: parts.map(part => ({ paymentMethodId: part.methodId, amountMinor: part.amountMinor.toString(), ...(part.reference ? { reference: part.reference } : {}) })) };
       const clearSale = () => { finishReceipt(); setReceipt(null); };
       // A gift card is spent on the server at once; such a sale is never queued, so the card cannot be spent twice.
       if (parts.some(part => part.kind === 'GIFT_CARD')) {
@@ -1133,7 +1148,7 @@ export function App({ cabinetLaunch }: { cabinetLaunch?: CabinetPosBoot } = {}) 
     {overlay === 'customer' && <CustomerPickerModal customers={customers} search={customerSearch} onSearch={setCustomerSearch} onPick={customer => { setCustomerId(customer?.id ?? ''); setCustomerSearch(''); setOverlay(payOpen ? 'pay' : null); }} onClose={() => setOverlay(payOpen ? 'pay' : null)} />}
     {overlay === 'customerCreate' && <CustomerCreateModal initial={customerSearch} canDiscount={can('customers.discount.edit')} loyaltyMode={loyalty?.mode ?? 'DISCOUNT'} onCreate={async data => { const problem = await createCustomer(data); if (!problem) setOverlay(payOpen ? 'pay' : null); return problem; }} onClose={() => setOverlay(payOpen ? 'pay' : null)} />}
     {overlay === 'discount' && cartTotal && <ReceiptDiscountModal baseMinor={newRules ? manualBaseMinor : cartTotal.total + cartTotal.cartDiscountMinor} currentMinor={receiptDiscount} onApply={minor => { setReceiptDiscount(minor); setOverlay(null); }} onClose={() => setOverlay(null)} />}
-    {overlay === 'openShift' && <OpenShiftModal client={client} storeId={storeId} deviceId={deviceId} storeName={storeName} errorText={message} onOpened={opened => { setShift(opened); void persistShift(opened); setOverlay(null); flashNotice('Смена открыта.'); }} onClose={() => setOverlay(null)} />}
+    {overlay === 'openShift' && <OpenShiftModal client={client} storeId={storeId} deviceId={deviceId} storeName={storeName} errorText={message} onOpened={opened => { shiftStateRevision.current += 1; setShift(opened); void persistShift(opened); setOverlay(null); flashNotice('Смена открыта.'); }} onClose={() => setOverlay(null)} />}
     {overlay === 'returnReason' && <ReturnReasonModal totalMinor={totalsView.total} busy={busy} onConfirm={reason => void returnWithoutReceipt(reason)} onClose={() => setOverlay(null)} />}
     {editedLine && <LineEditor name={editedLine.product.name} imageKey={editedLine.imageKey} apiUrl={client.baseUrl()} priceMinor={editedLine.priceMinor} quantity={editedLine.quantity} available={editedLine.available} discountMinor={editedLine.discountMinor} canDiscount={canManualDiscount} onApply={(quantity, discountMinor) => { setCart(current => current.map(item => item.product.id === editedLine.product.id ? { ...item, quantity, discountMinor } : item)); setLineEditId(''); }} onClose={() => setLineEditId('')} />}
     {payOpen && overlay === 'pay' && <PaymentScreen totals={totalsView} methods={newRules ? methods : methods.filter(method => method.kind !== 'GIFT_CARD')} onLookupGiftCard={code => client.get<GiftCardLookup>(`/gift-cards/lookup/${encodeURIComponent(code)}`)} customer={selectedCustomer ?? null} shiftOpen={Boolean(shift)} busy={busy} printDefault={settings.printByDefault} onChangeCustomer={() => setOverlay('customer')} onComplete={(parts, change, print, comment) => void completeSale(parts, change, print, comment)} onClose={() => { setPayOpen(false); setOverlay(null); }} />}
@@ -1141,7 +1156,7 @@ export function App({ cabinetLaunch }: { cabinetLaunch?: CabinetPosBoot } = {}) 
 
     {journalOpen && <JournalModal key={mobile ? 'mobile' : 'desktop'} floating={!mobile} client={client} storeId={storeId} deviceId={deviceId} shift={shift} canReturn={can('sales.return') && !pending && !projectedShift?.queuedCashMinor} printerHost={printerHost} errorText={message} onPrint={sale => void printSale(sale)} onReturned={() => { setSalesRevision(value => value + 1); void refreshShift().catch(caught => setError(message(caught))); }} onClose={() => setJournalOpen(false)} />}
     {sheet === 'debts' && <DebtsModal client={client} storeId={storeId} shift={shift} methods={methods} canPay={can('finance.customer_pay')} errorText={message} onPaid={cash => { if (cash) void refreshShift().catch(caught => setError(message(caught))); }} onClose={() => setJournalOpen(false)} />}
-    {sheet === 'shift' && <Sheet title="Смены" onClose={() => setSheet(null)}><ShiftsScreen hasQueuedSales={unsent > 0} client={client} storeId={storeId} deviceId={deviceId} current={shift} canManage={can('finance.cash')} queuedCashMinor={projectedShift?.queuedCashMinor ?? 0n} printerHost={printerHost} errorText={message} onClosed={() => { setShift(null); setReturnMode(false); void persistShift(null); flashNotice('Смена закрыта.'); }} onCashChanged={() => void refreshShift().catch(caught => setError(message(caught)))} /></Sheet>}
+    {sheet === 'shift' && <Sheet title="Мои личные смены" onClose={() => setSheet(null)}><ShiftsScreen hasQueuedSales={hasCurrentShiftQueue} client={client} storeId={storeId} deviceId={deviceId} current={shift} canManage={can('finance.cash')} queuedCashMinor={projectedShift?.queuedCashMinor ?? 0n} printerHost={printerHost} errorText={message} onClosed={() => { shiftStateRevision.current += 1; setShift(null); setReturnMode(false); void persistShift(null); flashNotice('Смена закрыта.'); }} onCashChanged={() => void refreshShift().catch(caught => setError(message(caught)))} /></Sheet>}
     {sheet === 'sync' && <Sheet title="Непроведённые продажи" onClose={() => setSheet(null)}>{syncPanel}</Sheet>}
     {sheet === 'settings' && <Sheet title="Настройки кассы" onClose={() => setSheet(null)}><SettingsPanel value={{ ...settings, printerHost }} version={installedVersion} update={update} canEditIdle={managerSession && !mobileSession} onChange={next => { setSettings(next); setPrinterHost(next.printerHost); localStorage.setItem('koreacrm-pos-printer-host', next.printerHost); }} /></Sheet>}
 

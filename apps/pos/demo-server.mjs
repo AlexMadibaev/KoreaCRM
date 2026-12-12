@@ -1,4 +1,5 @@
 const demoPosLaunches = new Map();
+const employeeShifts = new Map();
 import { createServer } from 'node:http';
 import { randomUUID } from 'node:crypto';
 
@@ -136,11 +137,12 @@ function send(response, status, value) {
 function page(items) { return { items, total: items.length, page: 1, limit: 100 }; }
 function error(response, status, message) { send(response, status, { message }); }
 
-function demoShiftReport(shift) {
-  const shiftSales = [...sales.values()].filter(sale => sale.cashShiftId === shift.id);
-  const shiftReturns = [...returns.values()].filter(record => record.cashShiftId === shift.id);
-  const payments = [...customerPayments.values()].filter(payment => payment.cashShiftId === shift.id);
-  const operations = [...cashOperations.values()].filter(operation => operation.cashShiftId === shift.id);
+function demoShiftReport(shift, personal) {
+  const matches = record => record.cashShiftId === shift.id && (!personal || record.employeeShiftId === personal.id);
+  const shiftSales = [...sales.values()].filter(matches);
+  const shiftReturns = [...returns.values()].filter(matches);
+  const payments = [...customerPayments.values()].filter(matches);
+  const operations = [...cashOperations.values()].filter(matches);
   const total = (items, field = 'amountMinor') => items.reduce((value, item) => value + BigInt(item[field] ?? '0'), 0n).toString();
   const byMethod = parts => methods.flatMap(method => {
     const matching = parts.filter(part => part.paymentMethod.id === method.id);
@@ -150,8 +152,9 @@ function demoShiftReport(shift) {
   const refundParts = shiftReturns.map(record => ({ amountMinor: record.amountMinor, paymentMethod: methods[0] }));
   const manualTotal = type => total(operations.filter(operation => operation.type === type));
   return {
-    reward: { employeeId: shift.openedById, employeeName: shift.openedBy, earnedMinor: '0', payableMinor: '0', paidMinor: '0', balanceMinor: '0' },
-    shift: { ...shift, store: { name: store.name, address: 'Тестовый адрес' } },
+    personal: Boolean(personal), cashShiftId: shift.id,
+    reward: { employeeId: personal?.employeeId ?? shift.openedById, employeeName: personal?.employeeName ?? shift.openedBy, earnedMinor: '0', payableMinor: '0', paidMinor: '0', balanceMinor: '0' },
+    shift: { ...shift, ...(personal ? { id: personal.id, status: personal.status, openedBy: personal.employeeName, openedAt: personal.openedAt, closedAt: personal.closedAt } : {}), store: { name: store.name, address: 'Тестовый адрес' } },
     sales: { count: shiftSales.length, subtotalMinor: (BigInt(total(shiftSales, 'totalMinor')) + BigInt(total(shiftSales, 'discountMinor'))).toString(), discountMinor: total(shiftSales, 'discountMinor'), totalMinor: total(shiftSales, 'totalMinor'), debtMinor: total(saleParts.filter(part => part.paymentMethod.kind === 'DEBT')), byMethod: byMethod(saleParts) },
     returns: { count: shiftReturns.length, amountMinor: total(shiftReturns), byMethod: byMethod(refundParts) },
     customerPayments: { count: payments.length, amountMinor: total(payments), byMethod: byMethod(payments) },
@@ -423,6 +426,32 @@ const server = createServer(async (request, response) => {
     }
   }
   if (request.method === 'GET' && path === `/stores/${store.id}/finance/cash-shifts`) return send(response, 200, page([...shifts.values()].reverse()));
+  const personalPath = `/stores/${store.id}/employee-shifts`;
+  const personalView = personal => { const drawer = shifts.get(personal.cashShiftId); return { id: drawer.id, deviceId: drawer.deviceId, status: personal.status, expectedCashMinor: drawer.expectedCashMinor, employeeShiftId: personal.id, employeeId: personal.employeeId, employeeName: personal.employeeName, personalOpenedAt: personal.openedAt }; };
+  const myPersonal = [...employeeShifts.values()].find(row => row.employeeId === sessionEmployee.id && row.status === 'OPEN');
+  if (request.method === 'GET' && path === personalPath + '/current') {
+    const drawer = [...shifts.values()].find(row => row.status === 'OPEN');
+    const last = [...shifts.values()].reverse().find(row => row.status === 'CLOSED');
+    return send(response, 200, { current: myPersonal ? personalView(myPersonal) : null, drawer: drawer ? { id: drawer.id, expectedCashMinor: drawer.expectedCashMinor, shared: true } : null, openingCashMinor: last?.closingCashMinor ?? '0', conflictingDrawers: false });
+  }
+  if (request.method === 'GET' && path === personalPath) return send(response, 200, page([...employeeShifts.values()].filter(row => row.employeeId === sessionEmployee.id).reverse()));
+  if (request.method === 'POST' && path === personalPath) {
+    if (myPersonal) return send(response, 201, personalView(myPersonal));
+    let drawer = [...shifts.values()].find(row => row.status === 'OPEN');
+    if (!drawer) { const id = randomUUID(), amount = body.openingCashMinor ?? '0'; drawer = { id, deviceId: body.deviceId, sharedDrawer: true, status: 'OPEN', openedById: sessionEmployee.id, openedBy: sessionEmployee.name, openedAt: new Date().toISOString(), closedAt: null, closedBy: null, openingCashMinor: amount, expectedCashMinor: amount, openingVarianceMinor: '0', openingComment: null, actualCashMinor: null, closingCashMinor: null, closingVarianceMinor: '0', closingComment: null }; shifts.set(id, drawer); }
+    drawer.sharedDrawer = true;
+    const personal = { id: randomUUID(), cashShiftId: drawer.id, employeeId: sessionEmployee.id, employeeName: sessionEmployee.name, status: 'OPEN', openedAt: new Date().toISOString(), closedAt: null };
+    employeeShifts.set(personal.id, personal);
+    return send(response, 201, personalView(personal));
+  }
+  const personalReport = path.match(/^\/stores\/demo-store\/employee-shifts\/([^/]+)\/(report|close)$/);
+  if (personalReport) {
+    const personal = employeeShifts.get(personalReport[1]);
+    if (!personal || personal.employeeId !== sessionEmployee.id) return error(response, 403, 'Личная смена недоступна');
+    const drawer = shifts.get(personal.cashShiftId);
+    if (request.method === 'GET' && personalReport[2] === 'report') return send(response, 200, demoShiftReport(drawer, personal));
+    if (request.method === 'POST' && personalReport[2] === 'close') { personal.status = 'CLOSED'; personal.closedAt ??= new Date().toISOString(); return send(response, 201, { status: 'CLOSED', closingCashMinor: drawer.expectedCashMinor }); }
+  }
   if (request.method === 'GET' && path === `/stores/${store.id}/finance/cash-shifts/last-closed`) {
     const previous = [...shifts.values()].reverse().find(shift => shift.status === 'CLOSED' && shift.deviceId === url.searchParams.get('deviceId'));
     return send(response, 200, previous ? { id: previous.id, closedAt: previous.closedAt, closingCashMinor: previous.closingCashMinor } : null);
@@ -456,7 +485,7 @@ const server = createServer(async (request, response) => {
     const delta = body.type === 'WITHDRAWAL' ? -amount : amount;
     if (BigInt(shift.expectedCashMinor) + delta < 0n) return error(response, 409, 'В кассе недостаточно наличных');
     shift.expectedCashMinor = String(BigInt(shift.expectedCashMinor) + delta);
-    const record = { id: randomUUID(), operationId: body.operationId, cashShiftId: shift.id, type: body.type, amountMinor: String(delta), sourceType: 'MANUAL', comment: body.comment ?? null, employee: sessionEmployee.name, createdAt: new Date().toISOString() };
+    const record = { employeeShiftId: body.employeeShiftId, id: randomUUID(), operationId: body.operationId, cashShiftId: shift.id, type: body.type, amountMinor: String(delta), sourceType: 'MANUAL', comment: body.comment ?? null, employee: sessionEmployee.name, createdAt: new Date().toISOString() };
     cashOperations.set(body.operationId, record);
     return send(response, 201, record);
   }
@@ -506,7 +535,7 @@ const server = createServer(async (request, response) => {
     if (!method || amount <= 0n || amount > BigInt(customer.debtBalanceMinor)) return error(response, 400, 'Некорректное погашение долга');
     const shift = method.kind === 'CASH' ? shifts.get(body.cashShiftId) : null;
     if (method.kind === 'CASH' && (!shift || shift.status !== 'OPEN')) return error(response, 409, 'Кассовая смена не найдена');
-    const payment = { id: randomUUID(), operationId: body.operationId, cashShiftId: shift?.id ?? null, customerId: customer.id, amountMinor: String(amount), createdAt: new Date().toISOString(), paymentMethod: method, employee: { name: sessionEmployee.name } };
+    const payment = { employeeShiftId: body.employeeShiftId, id: randomUUID(), operationId: body.operationId, cashShiftId: shift?.id ?? null, customerId: customer.id, amountMinor: String(amount), createdAt: new Date().toISOString(), paymentMethod: method, employee: { name: sessionEmployee.name } };
     if (shift) shift.expectedCashMinor = String(BigInt(shift.expectedCashMinor) + amount);
     customer.debtBalanceMinor = String(BigInt(customer.debtBalanceMinor) - amount);
     customerPayments.set(body.operationId, payment);
@@ -787,14 +816,15 @@ const server = createServer(async (request, response) => {
     if (bonusMinor > 0n && (!saleCustomer || offlineSync)) return error(response, 400, 'Для оплаты бонусами нужен клиент и онлайн-продажа');
     if (bonusMinor > BigInt(saleCustomer?.bonusBalanceMinor ?? '0')) return error(response, 409, 'Недостаточно бонусов у клиента');
     const cashMinor = (body.payments ?? []).filter(payment => methods.find(method => method.id === payment.paymentMethodId)?.kind === 'CASH').reduce((sum, payment) => sum + BigInt(payment.amountMinor ?? '0'), 0n);
-    if (cashMinor > 0n !== Boolean(body.cashShiftId)) return error(response, 400, 'Для наличной продажи нужна открытая смена');
+    if (cashMinor > 0n && !body.cashShiftId) return error(response, 400, 'Для наличной продажи нужна открытая смена');
     const cashShift = body.cashShiftId ? shifts.get(body.cashShiftId) : null;
-    if (cashMinor > 0n && (!cashShift || cashShift.deviceId !== body.deviceId || cashShift.status !== 'OPEN')) return error(response, 409, 'Кассовая смена не найдена');
+    if (cashMinor > 0n && (!cashShift || (!cashShift.sharedDrawer && cashShift.deviceId !== body.deviceId) || cashShift.status !== 'OPEN')) return error(response, 409, 'Кассовая смена не найдена');
+    if (cashShift?.sharedDrawer && (!myPersonal || body.employeeShiftId !== myPersonal.id)) return error(response, 409, 'Откройте свою личную смену');
     for (const part of giftParts) giftCards.get(giftCode(part.reference)).balanceMinor -= BigInt(part.amountMinor);
     for (const item of items) products.find(product => product.sku === item.product.sku).quantity -= item.quantity;
     if (cashShift) cashShift.expectedCashMinor = String(BigInt(cashShift.expectedCashMinor) + cashMinor);
     const reportShift = cashShift ?? [...shifts.values()].find(shift => shift.deviceId === body.deviceId && shift.status === 'OPEN');
-    const sale = { id: randomUUID(), number: `DEMO-${String(saleNumber++).padStart(4, '0')}`, deviceId: body.deviceId, cashShiftId: reportShift?.id ?? null, status: 'COMPLETED', returns: [], totalMinor: String(total), discountMinor: String(items.reduce((sum, item) => sum + BigInt(item.discountMinor), 0n)), createdAt: new Date().toISOString(), store: { ...store, address: 'Тестовый адрес', phone: null }, employee: { name: sessionEmployee.name }, items, payments: (body.payments ?? []).map(payment => ({ id: randomUUID(), amountMinor: payment.amountMinor, paymentMethod: methods.find(method => method.id === payment.paymentMethodId) })), customer: saleCustomer };
+    const sale = { employeeShiftId: body.employeeShiftId, id: randomUUID(), number: `DEMO-${String(saleNumber++).padStart(4, '0')}`, deviceId: body.deviceId, cashShiftId: reportShift?.id ?? null, status: 'COMPLETED', returns: [], totalMinor: String(total), discountMinor: String(items.reduce((sum, item) => sum + BigInt(item.discountMinor), 0n)), createdAt: new Date().toISOString(), store: { ...store, address: 'Тестовый адрес', phone: null }, employee: { name: sessionEmployee.name }, items, payments: (body.payments ?? []).map(payment => ({ id: randomUUID(), amountMinor: payment.amountMinor, paymentMethod: methods.find(method => method.id === payment.paymentMethodId) })), customer: saleCustomer };
     if (sale.customer) { sale.customer.totalSpentMinor = String(BigInt(sale.customer.totalSpentMinor) + total); sale.customer.ordersCount += 1; sale.customer.debtBalanceMinor = String(BigInt(sale.customer.debtBalanceMinor) + debtMinor); updateAverage(sale.customer); }
     if (bonusMinor > 0n) {
       saleCustomer.bonusBalanceMinor = String(BigInt(saleCustomer.bonusBalanceMinor) - bonusMinor);

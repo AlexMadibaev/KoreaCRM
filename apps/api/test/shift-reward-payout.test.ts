@@ -26,7 +26,7 @@ function fixture() {
     sale: { findMany: async ({ where }: { where: { employeeId: string; cashShiftId: string } }) => { assert.equal(where.employeeId, shift.openedById); assert.equal(where.cashShiftId, shift.id); return [{ id: 'receipt' }]; } },
     employeeRewardTransaction: { aggregate: async () => ({ _sum: { deltaMinor: earned } }) },
     employeeRewardPayout: {
-      findUnique: async ({ where }: { where: { cashShiftId: string } }) => payouts.get(where.cashShiftId) ?? null,
+      findFirst: async ({ where }: { where: { cashShiftId: string } }) => payouts.get(where.cashShiftId) ?? null,
       create: async ({ data }: { data: Prisma.EmployeeRewardPayoutUncheckedCreateInput }) => { assert.equal(payouts.has(data.cashShiftId), false); payouts.set(data.cashShiftId, data); return data; },
     },
     cashOperation: {

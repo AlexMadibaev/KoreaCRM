@@ -60,11 +60,12 @@ export class AuthService {
     });
     const shifts = await this.db.cashShift.findMany({
       where: { storeId: { in: available.map(store => store.id) }, status: 'OPEN', archivedAt: null },
-      select: { storeId: true, openedById: true },
+      select: { storeId: true, openedById: true, sharedDrawer: true },
     });
+    const personal = await this.db.employeeShift.findMany({ where: { employeeId: access.userId, storeId: { in: available.map(store => store.id) }, status: 'OPEN' }, select: { storeId: true } });
     const stores = available.map(store => ({ ...store,
       hasOpenShift: shifts.some(shift => shift.storeId === store.id),
-      hasOwnOpenShift: shifts.some(shift => shift.storeId === store.id && shift.openedById === access.userId),
+      hasOwnOpenShift: personal.some(shift => shift.storeId === store.id) || shifts.some(shift => shift.storeId === store.id && !shift.sharedDrawer && shift.openedById === access.userId),
     }));
     return { stores, selectedStoreId: suggestedWebPosStore(stores, access.primaryStoreId) };
   }

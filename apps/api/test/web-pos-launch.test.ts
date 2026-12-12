@@ -22,7 +22,7 @@ test('web POS prefers the employee shift and never guesses between multiple own 
   assert.equal(suggestedWebPosStore([]), null);
 });
 
-function fixture() {
+function fixture(sharedDrawer = false) {
   let active = true, maySell = true, deviceStatus = 'ACTIVE';
   const devices = new Map<string, { deviceId: string; storeId: string; status: string }>();
   const issued: Array<{ sub: string; posDeviceId: string }> = [];
@@ -40,9 +40,10 @@ function fixture() {
       },
       findFirst: async ({ where }: { where: { id?: string; code?: string } }) => available.find(value => where.id ? value.id === where.id : value.code === where.code?.toLowerCase()) ?? null,
     },
+    employeeShift: { findMany: async () => [] },
     cashShift: { findMany: async ({ where }: { where: { storeId: { in: string[] }; status: string; archivedAt: null } }) => {
       assert.equal(where.status, 'OPEN'); assert.equal(where.archivedAt, null);
-      return [{ storeId: 'allowed', openedById: 'user' }].filter(value => where.storeId.in.includes(value.storeId));
+      return [{ storeId: 'allowed', openedById: 'user', sharedDrawer }].filter(value => where.storeId.in.includes(value.storeId));
     } },
     posDevice: {
       findUnique: async ({ where }: { where: { deviceId: string } }) => {
@@ -74,6 +75,17 @@ test('cabinet handoff selects the own shift and issues a separate store-bound PO
   assert.ok(f.audit.includes('POS_CABINET_LOGIN'));
   await assert.rejects(f.service.startWebPosSession(launchToken, deviceId, 'allowed'), UnauthorizedException);
   await assert.rejects(f.service.webPosContext(launchToken), UnauthorizedException);
+});
+
+test('a shared drawer opener with no active personal shift is not shown as still working', async () => {
+  const f = fixture(true);
+  const { launchToken } = await f.service.createWebPosLaunch(f.access);
+  const context = await f.service.webPosContext(launchToken);
+  const shared = context.stores.find(value => value.id === 'allowed');
+  assert.equal(shared?.hasOpenShift, true);
+  assert.equal(shared?.hasOwnOpenShift, false);
+  assert.equal(f.issued.length, 0);
+  assert.equal(f.devices.size, 0);
 });
 
 test('handoff rejects foreign stores, changed permissions, disabled users and disabled devices', async () => {

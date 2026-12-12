@@ -167,6 +167,9 @@ importers:
 
   apps/web:
     dependencies:
+      '@koreacrm/types':
+        specifier: workspace:*
+        version: link:../../packages/types
       '@koreacrm/ui':
         specifier: workspace:*
         version: link:../../packages/ui

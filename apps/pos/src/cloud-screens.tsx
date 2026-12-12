@@ -9,10 +9,10 @@ import { Icon, Kbd, Modal, Stepper, useOverlayKeys } from './cloud-ui';
 import { buildEscPosShiftReport } from './escpos';
 import { fullyReturned, refundInstruction, refundPreview, returnAmount, returnedQuantity } from './return-calculations';
 import { printRows, textRows } from './print-layout';
-import { cashVariance, shiftReportLines, varianceLabel } from './shift-report';
+import { shiftReportLines, varianceLabel } from './shift-report';
 
 type Client = ReturnType<typeof createApiClient>;
-type ShiftRow = PosShift & { openedAt: string; closedAt: string | null };
+type ShiftRow = { id: string; cashShiftId: string; employeeId: string; employeeName: string; status: 'OPEN' | 'CLOSED'; openedAt: string; closedAt: string | null };
 const sum = (values: string[]) => values.reduce((total, value) => total + BigInt(value), 0n);
 const dateTime = (value: string) => new Date(value).toLocaleString('ru-RU', { day: 'numeric', month: 'long', hour: '2-digit', minute: '2-digit' });
 // Older receipts carry an operation code instead of a store sequence number.
@@ -26,28 +26,29 @@ function Rows({ rows }: { rows: [string, string][] }) {
 const byKind = (rows: PosMethodTotal[]) => rows.map(row => [row.name, row.amountMinor] as [string, string]);
 
 /** Shift list with a card per shift: totals, cash movement, deposits/withdrawals and closing. */
-export function ShiftsScreen({ client, storeId, deviceId, current, canManage, queuedCashMinor, hasQueuedSales = false, printerHost, errorText, onClosed, onCashChanged }: { client: Client; storeId: string; deviceId: string; current: PosShift | null; canManage: boolean; queuedCashMinor: bigint; hasQueuedSales?: boolean; printerHost: string; errorText: (caught: unknown) => string; onClosed: () => void; onCashChanged: () => void }) {
+export function ShiftsScreen({ client, storeId, current, canManage, queuedCashMinor, hasQueuedSales = false, printerHost, errorText, onClosed, onCashChanged }: { client: Client; storeId: string; deviceId: string; current: PosShift | null; canManage: boolean; queuedCashMinor: bigint; hasQueuedSales?: boolean; printerHost: string; errorText: (caught: unknown) => string; onClosed: () => void; onCashChanged: () => void }) {
   const [list, setList] = useState<{ items: ShiftRow[]; total: number } | null>(null);
-  const [selected, setSelected] = useState(current?.id ?? '');
+  const [selected, setSelected] = useState(current?.employeeShiftId ?? '');
   const [report, setReport] = useState<PosShiftReport | null>(null);
   const [dialog, setDialog] = useState<null | 'DEPOSIT' | 'WITHDRAWAL' | 'close'>(null);
   const [error, setError] = useState('');
   const load = useCallback(async () => {
-    const page = await client.get<PosPage<ShiftRow>>(`/stores/${storeId}/finance/cash-shifts?limit=50`);
+    const page = await client.get<PosPage<ShiftRow>>(`/stores/${storeId}/employee-shifts?limit=50`);
     setList({ items: page.items, total: page.total });
     setSelected(value => value || page.items[0]?.id || '');
   }, [client, storeId]);
   useEffect(() => { load().catch(caught => setError(errorText(caught))); }, [load, errorText]);
   useEffect(() => {
     if (!selected) return;
+    setReport(null);
     let active = true;
-    client.get<PosShiftReport>(`/stores/${storeId}/finance/cash-shifts/${selected}/report`).then(value => { if (active) setReport(value); }).catch(caught => setError(errorText(caught)));
+    client.get<PosShiftReport>(`/stores/${storeId}/employee-shifts/${selected}/report`).then(value => { if (active) setReport(value); }).catch(caught => setError(errorText(caught)));
     return () => { active = false; };
   }, [client, storeId, selected, current?.expectedCashMinor, errorText]);
   const index = list?.items.findIndex(item => item.id === selected) ?? -1;
   const number = list && index >= 0 ? list.total - index : 0;
   const open = report?.shift.status === 'OPEN';
-  const mine = open && report?.shift.deviceId === deviceId && current?.id === report.shift.id;
+  const mine = open && current?.employeeShiftId === report?.shift.id;
   const cash = report?.cash;
   const income = cash ? sum([cash.salesMinor, cash.customerPaymentsMinor, cash.depositsMinor]) + (BigInt(cash.correctionsMinor) > 0n ? BigInt(cash.correctionsMinor) : 0n) : 0n;
   const outcome = cash ? -sum([cash.refundsMinor, cash.withdrawalsMinor, cash.expensesMinor]) - (BigInt(cash.correctionsMinor) < 0n ? BigInt(cash.correctionsMinor) : 0n) : 0n;
@@ -59,7 +60,7 @@ export function ShiftsScreen({ client, storeId, deviceId, current, canManage, qu
   const refresh = async () => { await load(); onCashChanged(); };
   const beginClose = async () => {
     if (!report) return;
-    try { const fresh = await client.get<PosShiftReport>(`/stores/${storeId}/finance/cash-shifts/${report.shift.id}/report`); setReport(fresh); setDialog('close'); }
+    try { const fresh = await client.get<PosShiftReport>(`/stores/${storeId}/employee-shifts/${report.shift.id}/report`); setReport(fresh); setDialog('close'); }
     catch (caught) { setError(errorText(caught)); }
   };
   let lastDay = '';
@@ -67,38 +68,38 @@ export function ShiftsScreen({ client, storeId, deviceId, current, canManage, qu
     <aside className="cs-shift-list">{list?.items.map((item, position) => {
       const day = new Date(item.openedAt).toLocaleDateString('ru-RU', { day: 'numeric', month: 'short' });
       const header = day !== lastDay ? (lastDay = day, <p className="cs-shift-day"><Icon name="calendar" size={18} />{day}</p>) : null;
-      return <div key={item.id}>{header}<button type="button" className={item.id === selected ? 'is-on' : ''} onClick={() => setSelected(item.id)}><span><strong>Смена #{list.total - position}</strong><small>{item.status === 'OPEN' ? `Открыта в ${new Date(item.openedAt).toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' })}` : `Закрыта ${new Date(item.closedAt ?? item.openedAt).toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' })}`}</small></span><em>{formatMinor(item.expectedCashMinor)}</em></button></div>;
+      return <div key={item.id}>{header}<button type="button" className={item.id === selected ? 'is-on' : ''} onClick={() => setSelected(item.id)}><span><strong>Личная смена #{list.total - position}</strong><small>{item.status === 'OPEN' ? `Открыта в ${new Date(item.openedAt).toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' })}` : `Закрыта ${new Date(item.closedAt ?? item.openedAt).toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' })}`}</small></span><em>{item.employeeName}</em></button></div>;
     })}</aside>
     <section className="cs-shift-main">
       {error && <p className="cs-notice is-error">{error}</p>}
       {report && <>
-        <header className="cs-shift-head"><div><h2>Смена #{number}</h2><p>{report.shift.openedBy} • {dateTime(report.shift.openedAt)}{report.shift.closedAt ? ` — ${dateTime(report.shift.closedAt)}` : ''}</p>{mine && canManage && <button type="button" className="cs-danger-soft" onClick={() => void beginClose()}>ЗАКРЫТЬ СМЕНУ</button>}</div><button type="button" className="cs-text-button is-accent" onClick={() => void print()}><Icon name="print" size={20} /> ПЕЧАТЬ</button></header>
+        <header className="cs-shift-head"><div><h2>Смена #{number}</h2><p>{report.shift.openedBy} • {dateTime(report.shift.openedAt)}{report.shift.closedAt ? ` — ${dateTime(report.shift.closedAt)}` : ''}</p>{mine && canManage && <button type="button" className="cs-danger-soft" onClick={() => void beginClose()}>ЗАВЕРШИТЬ МОЮ СМЕНУ</button>}</div><button type="button" className="cs-text-button is-accent" onClick={() => void print()}><Icon name="print" size={20} /> ПЕЧАТЬ</button></header>
         <div className="cs-shift-card">
           {mine && canManage && <div className="cs-shift-ops"><p>Финансовые операции</p><button type="button" onClick={() => setDialog('WITHDRAWAL')}><Icon name="chevronUp" size={18} /> ВЫДАЧА</button><button type="button" onClick={() => setDialog('DEPOSIT')}><Icon name="chevronDown" size={18} /> ПРИЁМ</button></div>}
           <div className="cs-shift-info"><span><Icon name="layout" size={20} /><span><strong>{report.shift.store.name}</strong><small>Магазин</small></span></span><span><Icon name="terminal" size={20} /><span><strong>{report.shift.deviceId.slice(0, 18)}</strong><small>Касса</small></span></span></div>
           <div className="cs-shift-grid">
             <section><header><h3>Продажи</h3><strong>{report.sales.count}</strong></header><Rows rows={[...byKind(report.sales.byMethod), ['Сумма продаж', report.sales.totalMinor]]} /></section>
             <section><header><h3>Возвраты</h3><strong>{report.returns.count}</strong></header><Rows rows={[...byKind(report.returns.byMethod), ['Сумма возвратов продаж', report.returns.amountMinor]]} /></section>
-            <section className="is-wide"><header><h3>Касса</h3></header><Rows rows={[['Сумма на начало смены', report.cash.openingMinor], ['Сумма всех взносов', income.toString()], ['Сумма всех выносов', outcome.toString()], [open ? 'Сумма на текущий момент' : 'Сумма на конец смены', report.cash.expectedMinor]]} /></section>
+            <section className="is-wide"><header><h3>Общий денежный ящик</h3></header><Rows rows={[['Приходы по моей смене', income.toString()], ['Расходы по моей смене', outcome.toString()], [open ? 'Общий остаток магазина сейчас' : 'Общий остаток при моём закрытии', report.cash.expectedMinor]]} /></section>
             <section className="is-wide"><header><h3>Долги</h3></header><Rows rows={[['Выдано в долг', report.sales.debtMinor], ['Погашено долгов', report.customerPayments.amountMinor]]} /></section>
           </div>
           <p className="cs-shift-revenue">Выручка с учетом возвратов <strong>{formatMinor(BigInt(report.sales.totalMinor) - BigInt(report.returns.amountMinor))}смн.</strong></p>
           {report.reward && <div className="cs-note"><strong>Вознаграждение: {report.reward.employeeName}</strong><Rows rows={[
             ['Начислено по чекам этой смены с учётом возвратов', report.reward.earnedMinor],
             [open ? 'К выплате при закрытии' : 'Выплачено из кассы', open ? report.reward.payableMinor : report.reward.paidMinor],
-            ...(!open ? [['Осталось наличных для следующей смены', report.shift.closingCashMinor ?? report.cash.expectedMinor] as [string, string]] : []),
+            ...(!open ? [['Общий остаток магазина после выплаты', report.shift.closingCashMinor ?? report.cash.expectedMinor] as [string, string]] : []),
           ]} />{!open && BigInt(report.reward.paidMinor) > 0n && <p>К выдаче сотруднику: {formatMinor(report.reward.paidMinor)} смн. Эта сумма уже вычтена из кассы.</p>}</div>}
-          {(report.shift.openingVarianceMinor !== '0' || report.shift.closedAt) && <div className="cs-note">{report.shift.openingVarianceMinor !== '0' && <p>При открытии: {varianceLabel(BigInt(report.shift.openingVarianceMinor))}{report.shift.openingComment ? ` · ${report.shift.openingComment}` : ''}</p>}{report.shift.closedAt && <p>Пересчёт при закрытии: {formatMinor(report.shift.actualCashMinor ?? '0')}смн. · {varianceLabel(BigInt(report.shift.closingVarianceMinor))}{report.shift.closingComment ? ` · ${report.shift.closingComment}` : ''}</p>}</div>}
+          {(report.shift.openingVarianceMinor !== '0' || report.shift.closedAt) && <div className="cs-note">{report.shift.openingVarianceMinor !== '0' && <p>При открытии: {varianceLabel(BigInt(report.shift.openingVarianceMinor))}{report.shift.openingComment ? ` · ${report.shift.openingComment}` : ''}</p>}{report.shift.closedAt && <p>{report.personal ? 'Общий остаток при завершении' : 'Остаток магазина при закрытии'}: {formatMinor(report.personal ? report.shift.closingCashMinor ?? report.cash.expectedMinor : report.shift.actualCashMinor ?? '0')}смн.{!report.personal && ` · ${varianceLabel(BigInt(report.shift.closingVarianceMinor))}`}{report.shift.closingComment ? ` · ${report.shift.closingComment}` : ''}</p>}</div>}
         </div>
         {report.operations.length > 0 && <div className="cs-shift-card"><h3 className="cs-shift-sub">Движение денег</h3>{report.operations.map(operation => <article key={operation.id} className="cs-money-row"><div><strong>{operation.sourceType === 'SHIFT_CLOSE_VARIANCE' ? 'Расхождение' : operation.type === 'DEPOSIT' ? 'Приём' : operation.type === 'WITHDRAWAL' ? 'Выдача' : operation.type === 'EXPENSE' ? 'Расход' : 'Корректировка'}</strong><small><Icon name="calendar" size={14} /> {dateTime(operation.createdAt)} · {operation.employee}{operation.comment ? ` · ${operation.comment}` : ''}</small></div><span className={BigInt(operation.amountMinor) < 0n ? 'is-minus' : ''}>{formatMinor(operation.amountMinor)}смн.</span></article>)}</div>}
       </>}
     </section>
-    {(dialog === 'DEPOSIT' || dialog === 'WITHDRAWAL') && report && <CashOperationModal client={client} storeId={storeId} shiftId={report.shift.id} type={dialog} expectedMinor={report.cash.expectedMinor} errorText={errorText} onDone={() => { setDialog(null); void refresh(); }} onClose={() => setDialog(null)} />}
-    {dialog === 'close' && report && <CloseShiftModal client={client} storeId={storeId} shiftId={report.shift.id} expectedMinor={report.cash.expectedMinor} reward={report.reward} hasQueuedSales={hasQueuedSales} queuedCashMinor={queuedCashMinor} errorText={errorText} onClosed={() => { setDialog(null); onClosed(); void load(); void client.get<PosShiftReport>(`/stores/${storeId}/finance/cash-shifts/${report.shift.id}/report`).then(setReport).catch(caught => setError(errorText(caught))); }} onClose={() => setDialog(null)} />}
+    {(dialog === 'DEPOSIT' || dialog === 'WITHDRAWAL') && report && <CashOperationModal client={client} storeId={storeId} shiftId={report.cashShiftId!} employeeShiftId={report.shift.id} type={dialog} expectedMinor={report.cash.expectedMinor} errorText={errorText} onDone={() => { setDialog(null); void refresh(); }} onClose={() => setDialog(null)} />}
+    {dialog === 'close' && report && <CloseShiftModal client={client} storeId={storeId} shiftId={report.shift.id} expectedMinor={report.cash.expectedMinor} reward={report.reward} hasQueuedSales={hasQueuedSales} queuedCashMinor={queuedCashMinor} errorText={errorText} onClosed={() => { setDialog(null); onClosed(); void load(); void client.get<PosShiftReport>(`/stores/${storeId}/employee-shifts/${report.shift.id}/report`).then(setReport).catch(caught => setError(errorText(caught))); }} onClose={() => setDialog(null)} />}
   </div>;
 }
 
-function CashOperationModal({ client, storeId, shiftId, type, expectedMinor, errorText, onDone, onClose }: { client: Client; storeId: string; shiftId: string; type: 'DEPOSIT' | 'WITHDRAWAL'; expectedMinor: string; errorText: (caught: unknown) => string; onDone: () => void; onClose: () => void }) {
+function CashOperationModal({ client, storeId, shiftId, employeeShiftId, type, expectedMinor, errorText, onDone, onClose }: { client: Client; storeId: string; shiftId: string; employeeShiftId: string; type: 'DEPOSIT' | 'WITHDRAWAL'; expectedMinor: string; errorText: (caught: unknown) => string; onDone: () => void; onClose: () => void }) {
   const [operationId] = useState(() => crypto.randomUUID());
   const [amount, setAmount] = useState(''), [comment, setComment] = useState('');
   const [busy, setBusy] = useState(false), [error, setError] = useState('');
@@ -107,7 +108,7 @@ function CashOperationModal({ client, storeId, shiftId, type, expectedMinor, err
   async function submit() {
     if (!valid) { setError(type === 'WITHDRAWAL' && value > BigInt(expectedMinor) ? 'В кассе нет такой суммы.' : 'Укажите сумму и комментарий.'); return; }
     setBusy(true); setError('');
-    try { await client.post(`/stores/${storeId}/finance/cash-shifts/${shiftId}/operations`, { operationId, type, amountMinor: amount, comment: comment.trim() }); onDone(); }
+    try { await client.post(`/stores/${storeId}/finance/cash-shifts/${shiftId}/operations`, { operationId, employeeShiftId, type, amountMinor: amount, comment: comment.trim() }); onDone(); }
     catch (caught) { setError(errorText(caught)); }
     finally { setBusy(false); }
   }
@@ -119,33 +120,31 @@ function CashOperationModal({ client, storeId, shiftId, type, expectedMinor, err
 }
 
 function CloseShiftModal({ client, storeId, shiftId, expectedMinor, reward, hasQueuedSales, queuedCashMinor, errorText, onClosed, onClose }: { client: Client; storeId: string; shiftId: string; expectedMinor: string; reward: PosShiftReport['reward']; hasQueuedSales: boolean; queuedCashMinor: bigint; errorText: (caught: unknown) => string; onClosed: () => void; onClose: () => void }) {
-  const [counted, setCounted] = useState(expectedMinor), [comment, setComment] = useState('');
-  const [busy, setBusy] = useState(false), [error, setError] = useState('');
-  const variance = cashVariance(counted || '0', expectedMinor) ?? 0n;
-  const [confirmed, setConfirmed] = useState(false);
-  const payable = BigInt(reward?.payableMinor ?? '0');
-  const cash = BigInt(counted || '0');
+  const [preview, setPreview] = useState({ expectedMinor, reward });
+  const [busy, setBusy] = useState(false), [error, setError] = useState(''), [confirmed, setConfirmed] = useState(false);
+  const payable = BigInt(preview.reward?.payableMinor ?? '0');
+  const cash = BigInt(preview.expectedMinor);
   const payout = cash < payable ? cash : payable;
-  const deferred = payable - payout;
-  const remaining = cash - payout;
+  const deferred = payable - payout, remaining = cash - payout;
+  async function refresh() {
+    const report = await client.get<PosShiftReport>(`/stores/${storeId}/employee-shifts/${shiftId}/report`);
+    setPreview({ expectedMinor: report.cash.expectedMinor, reward: report.reward }); setConfirmed(false);
+  }
   async function close() {
     if (hasQueuedSales || queuedCashMinor > 0n) { setError('Сначала отправьте все сохранённые продажи, включая безналичные.'); return; }
-    if (!reward || !confirmed || remaining < 0n) return;
-    if (variance !== 0n && !comment.trim()) { setError('Есть расхождение. Укажите причину.'); return; }
+    if (!preview.reward || !confirmed) return;
     setBusy(true); setError('');
-    try { await client.post(`/stores/${storeId}/finance/cash-shifts/${shiftId}/close`, { actualCashMinor: counted || '0', rewardPayoutMinor: payout.toString(), ...(comment.trim() ? { comment: comment.trim() } : {}) }); onClosed(); }
-    catch (caught) { setError(errorText(caught)); }
+    try { await client.post(`/stores/${storeId}/employee-shifts/${shiftId}/close`, { rewardPayoutMinor: payout.toString() }); onClosed(); }
+    catch (caught) { setError(errorText(caught)); await refresh().catch(() => undefined); }
     finally { setBusy(false); }
   }
-  return <Modal title="Сверка и закрытие смены" onClose={onClose} action={{ label: 'ПОДТВЕРДИТЬ И ЗАКРЫТЬ', tone: 'danger', disabled: busy || !reward || !confirmed || remaining < 0n || hasQueuedSales || queuedCashMinor > 0n, onClick: () => void close() }}>
-    <p className="cs-caption">Пересчитайте наличные в кассе. Расхождение будет проведено в этой смене.</p>
-    <div className="cs-field"><span>Расчётная сумма</span><strong>{formatMinor(expectedMinor)}смн.</strong></div>
-    <label className="cs-outlined"><span>Пересчитанные наличные до выплаты %</span><MoneyInput autoFocus={desktopAutofocus()} valueMinor={counted} onMinorChange={value => { setCounted(value); setConfirmed(false); }} /><em>смн.</em></label>
-    <p className={variance === 0n ? 'cs-ok' : 'cs-error'}>{varianceLabel(variance)}</p>
-    {variance !== 0n && <label className="cs-outlined is-area is-required"><span>Причина расхождения *</span><textarea value={comment} onChange={event => setComment(event.target.value)} maxLength={1000} /></label>}
-    {reward ? <><p>Вознаграждение сотруднику <strong>{reward.employeeName}</strong>: <strong>{formatMinor(payable)} смн.</strong></p><p>Выплатить сейчас: <strong>{formatMinor(payout)} смн.</strong>, перенести на следующую смену: <strong>{formatMinor(deferred)} смн.</strong></p><p>Останется для следующей смены: <strong>{formatMinor(remaining)} смн.</strong></p><label className="cs-confirmation"><input type="checkbox" checked={confirmed} onChange={event => setConfirmed(event.target.checked)} /><span>Наличные пересчитаны, выплату и остаток подтверждаю.</span></label><p className="cs-caption">Заберите вознаграждение после успешного закрытия. Повторно выплата не проводится.</p></> : <p className="cs-error">Обновите сервер для расчёта вознаграждения при закрытии.</p>}
-    {(hasQueuedSales || queuedCashMinor > 0n) && <p className="cs-error">Перед закрытием отправьте все сохранённые чеки.</p>}
-    {error && <p className="cs-error">{error}</p>}
+  return <Modal title="Завершить мою смену" onClose={onClose} action={{ label: 'ПОДТВЕРДИТЬ И ЗАВЕРШИТЬ', tone: 'danger', disabled: busy || !preview.reward || !confirmed || hasQueuedSales || queuedCashMinor > 0n, onClick: () => void close() }}>
+    <p className="cs-caption">Завершится только ваша работа. Общий денежный ящик останется открытым для других сотрудников.</p>
+    <div className="cs-field"><span>Общий остаток магазина</span><strong>{formatMinor(cash)} смн.</strong></div>
+    {preview.reward && <><p>Ваши проценты, <strong>{preview.reward.employeeName}</strong>: <strong>{formatMinor(payable)} смн.</strong></p><p>Выплатить сейчас: <strong>{formatMinor(payout)} смн.</strong></p><p>Останется к выплате: <strong>{formatMinor(deferred)} смн.</strong></p><p>В общем ящике останется: <strong>{formatMinor(remaining)} смн.</strong></p><label className="cs-confirmation"><input type="checkbox" checked={confirmed} onChange={event => setConfirmed(event.target.checked)} /><span>Мои чеки со всех устройств отправлены, выплату подтверждаю.</span></label><p className="cs-caption">Заберите проценты после успешного завершения. Пересчёт общего ящика выполняется отдельно в ЛК.</p></>}
+    <button type="button" className="cs-text-button" disabled={busy} onClick={() => void refresh().catch(caught => setError(errorText(caught)))}>Обновить суммы</button>
+    {(hasQueuedSales || queuedCashMinor > 0n) && <p className="cs-error">Перед завершением отправьте все сохранённые чеки.</p>}
+    {error && <p className="cs-error" role="alert">{error}</p>}
   </Modal>;
 }
 
@@ -226,7 +225,7 @@ function ReturnModal({ client, storeId, deviceId, shift, sale, errorText, onDone
     setBusy(true); setError('');
     try {
       const items = Object.entries(quantities).filter(([, quantity]) => quantity > 0).map(([saleItemId, quantity]) => ({ saleItemId, quantity }));
-      setDone(await client.post<PosSale>(`/stores/${storeId}/sales/${sale.id}/return`, { operationId, deviceId, cashShiftId: shift.id, reason: reason.trim(), items }));
+      setDone(await client.post<PosSale>(`/stores/${storeId}/sales/${sale.id}/return`, { operationId, deviceId, cashShiftId: shift.id, employeeShiftId: shift.employeeShiftId, reason: reason.trim(), items }));
     } catch (caught) { setError(errorText(caught)); }
     finally { setBusy(false); }
   }
@@ -301,17 +300,18 @@ function DebtPayModal({ client, storeId, shift, customer, methods, defaultMinor,
   const method = options.find(item => item.id === methodId);
   async function pay() {
     if (!method || value <= 0n || value > debt) { setError(`Сумма от 0,01 до ${formatMinor(debt)}.`); return; }
-    if (method.kind === 'CASH' && !shift) { setError('Для наличных откройте смену.'); return; }
+    if (!shift) { setError('Для погашения долга откройте свою личную смену.'); return; }
     setBusy(true); setError('');
-    try { await client.post(`/stores/${storeId}/customers/${customer.id}/payments`, { operationId, paymentMethodId: method.id, amountMinor: amount, ...(shift ? { cashShiftId: shift.id } : {}) }); onPaid(method.kind === 'CASH'); }
+    try { await client.post(`/stores/${storeId}/customers/${customer.id}/payments`, { operationId, paymentMethodId: method.id, amountMinor: amount, ...(shift ? { cashShiftId: shift.id, employeeShiftId: shift.employeeShiftId } : {}) }); onPaid(method.kind === 'CASH'); }
     catch (caught) { setError(errorText(caught)); }
     finally { setBusy(false); }
   }
-  return <Modal title={`${customer.firstName} ${customer.lastName ?? ''}`.trim()} width={400} onClose={onClose} action={{ label: `ЗАКРЫТЬ ДОЛГ НА СУММУ ${formatMinor(value)}СМН.`, tone: 'accent', disabled: busy || !canPay || value <= 0n || value > debt, onClick: () => void pay() }}>
+  return <Modal title={`${customer.firstName} ${customer.lastName ?? ''}`.trim()} width={400} onClose={onClose} action={{ label: `ЗАКРЫТЬ ДОЛГ НА СУММУ ${formatMinor(value)}СМН.`, tone: 'accent', disabled: busy || !canPay || !shift || value <= 0n || value > debt, onClick: () => void pay() }}>
     <div className="cs-methods is-two">{options.map(item => <button type="button" key={item.id} className={item.id === methodId ? 'is-on' : ''} onClick={() => setMethodId(item.id)}><span className="cs-method-tile"><Icon name={methodIcon(item.kind)} size={28} /></span><small>{item.name}</small></button>)}</div>
     <label className="cs-outlined"><span>К оплате</span><MoneyInput autoFocus={desktopAutofocus()} valueMinor={amount} onMinorChange={setAmount} /></label>
     <div className="cs-debt-box"><span>Общий долг составит:</span><strong>{formatMinor(debt - (value > debt ? debt : value))}смн.</strong></div>
     {!canPay && <p className="cs-caption">Нет права принимать оплату долга.</p>}
+    {!shift && <p className="cs-caption">Для погашения долга откройте свою личную смену.</p>}
     {error && <p className="cs-error">{error}</p>}
   </Modal>;
 }

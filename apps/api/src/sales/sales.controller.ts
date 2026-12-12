@@ -8,6 +8,11 @@ import { SalesService } from './sales.service';
 import { parseInput, paymentMethodPatchSchema, paymentMethodSchema, receiptlessReturnSchema, receiptEditSchema, returnSaleSchema, saleListSchema, saleReturnListSchema, saleSchema } from './sales.schemas';
 type AuthorizedRequest = Request & { access: AccessContext };
 
+function requirePosDevice<T extends { deviceId: string }>(input: T, access: AccessContext): T {
+  if (access.posDeviceId && input.deviceId !== access.posDeviceId) throw new ForbiddenException('POS device does not match this session');
+  return input;
+}
+
 @ApiTags('sales') @ApiBearerAuth() @UseGuards(AccessGuard, StoreScopeGuard) @Controller('stores/:storeId/sales')
 export class SalesController {
   constructor(private readonly service: SalesService) {}
@@ -44,10 +49,10 @@ export class SalesController {
     }), body);
     return this.service.editDetails(storeId, id, input, req.access.userId);
   }
-  @Post('returns/no-receipt') @RequirePermission('sales.return_no_receipt') returnWithoutReceipt(@Param('storeId', ParseUUIDPipe) storeId: string, @Body() body: unknown, @Req() req: AuthorizedRequest) { return this.service.returnWithoutReceipt(storeId, parseInput(receiptlessReturnSchema, body), req.access.userId); }
-  @Post(':id/return') @RequirePermission('sales.return') returnSale(@Param('storeId', ParseUUIDPipe) storeId: string, @Param('id', ParseUUIDPipe) id: string, @Body() body: unknown, @Req() req: AuthorizedRequest) { return this.service.returnSale(storeId, id, parseInput(returnSaleSchema, body), req.access.userId); }
-  @Post('sync') @RequirePermission('sales.create') sync(@Param('storeId', ParseUUIDPipe) storeId: string, @Body() body: unknown, @Req() req: AuthorizedRequest) { return this.service.create(storeId, parseInput(saleSchema, body), req.access.userId, true, req.access.permissions.includes('sales.discount.unlimited'), req.access.permissions.includes('sales.discount.manual')); }
-  @Post() @RequirePermission('sales.create') create(@Param('storeId', ParseUUIDPipe) storeId: string, @Body() body: unknown, @Req() req: AuthorizedRequest) { return this.service.create(storeId, parseInput(saleSchema, body), req.access.userId, false, req.access.permissions.includes('sales.discount.unlimited'), req.access.permissions.includes('sales.discount.manual')); }
+  @Post('returns/no-receipt') @RequirePermission('sales.return_no_receipt') returnWithoutReceipt(@Param('storeId', ParseUUIDPipe) storeId: string, @Body() body: unknown, @Req() req: AuthorizedRequest) { return this.service.returnWithoutReceipt(storeId, requirePosDevice(parseInput(receiptlessReturnSchema, body), req.access), req.access.userId); }
+  @Post(':id/return') @RequirePermission('sales.return') returnSale(@Param('storeId', ParseUUIDPipe) storeId: string, @Param('id', ParseUUIDPipe) id: string, @Body() body: unknown, @Req() req: AuthorizedRequest) { return this.service.returnSale(storeId, id, requirePosDevice(parseInput(returnSaleSchema, body), req.access), req.access.userId); }
+  @Post('sync') @RequirePermission('sales.create') sync(@Param('storeId', ParseUUIDPipe) storeId: string, @Body() body: unknown, @Req() req: AuthorizedRequest) { return this.service.create(storeId, requirePosDevice(parseInput(saleSchema, body), req.access), req.access.userId, true, req.access.permissions.includes('sales.discount.unlimited'), req.access.permissions.includes('sales.discount.manual')); }
+  @Post() @RequirePermission('sales.create') create(@Param('storeId', ParseUUIDPipe) storeId: string, @Body() body: unknown, @Req() req: AuthorizedRequest) { return this.service.create(storeId, requirePosDevice(parseInput(saleSchema, body), req.access), req.access.userId, false, req.access.permissions.includes('sales.discount.unlimited'), req.access.permissions.includes('sales.discount.manual')); }
   @Get('sellers/list') @RequirePermission('sales.create') sellers(@Param('storeId', ParseUUIDPipe) storeId: string, @Req() req: AuthorizedRequest) { return this.service.sellers(storeId, req.access.userId); }
 }
 

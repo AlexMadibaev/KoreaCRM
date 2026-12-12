@@ -4,7 +4,7 @@ import type { createApiClient } from '@koreacrm/api-client';
 import { MoneyInput, todayDateInput, TypedInput } from '@koreacrm/ui';
 import { maxIdleSeconds, minIdleSeconds, validIdleSeconds } from './pos-idle';
 import type { usePosUpdate } from './pos-update';
-import type { PosCustomer, PosLastClosedShift, PosShift } from '@koreacrm/types';
+import type { PosCustomer, PosEmployeeShiftContext, PosShift } from '@koreacrm/types';
 import { formatMinor } from './calculations';
 import { Icon, Kbd, Modal, useOverlayKeys, type CardView } from './cloud-ui';
 import type { ParkedReceipt } from './parked-receipts';
@@ -15,28 +15,31 @@ const fullName = (customer: PosCustomer) => `${customer.firstName} ${customer.la
 const whole = (minor: bigint) => minor % 100n === 0n ? new Intl.NumberFormat('ru-RU').format(minor / 100n) : formatMinor(minor);
 
 export function OpenShiftModal({ client, storeId, deviceId, storeName, errorText, onOpened, onClose }: { client: Client; storeId: string; deviceId: string; storeName: string; errorText: (caught: unknown) => string; onOpened: (shift: PosShift) => void; onClose: () => void }) {
-  const [previous, setPrevious] = useState<PosLastClosedShift | undefined>(undefined);
+  const [context, setContext] = useState<PosEmployeeShiftContext | null>(null);
   const [counted, setCounted] = useState('0'), [comment, setComment] = useState('');
   const [busy, setBusy] = useState(false), [error, setError] = useState('');
   useEffect(() => {
-    client.get<PosLastClosedShift>(`/stores/${storeId}/finance/cash-shifts/last-closed?deviceId=${encodeURIComponent(deviceId)}`)
-      .then(value => { setPrevious(value); setCounted(value?.closingCashMinor ?? '0'); }).catch(() => setPrevious(null));
-  }, [client, storeId, deviceId]);
-  const expected = BigInt(previous?.closingCashMinor ?? counted);
-  const variance = /^\d+$/.test(counted) ? BigInt(counted) - expected : 0n;
+    let active = true;
+    client.get<PosEmployeeShiftContext>(`/stores/${storeId}/employee-shifts/current`)
+      .then(value => { if (active) { setContext(value); setCounted(value.openingCashMinor); } }).catch(caught => { if (active) setError(errorText(caught)); });
+    return () => { active = false; };
+  }, [client, storeId, errorText]);
+  const expected = BigInt(context?.openingCashMinor ?? '0');
+  const variance = context?.drawer ? 0n : /^\d+$/.test(counted) ? BigInt(counted) - expected : 0n;
   async function open() {
+    if (!context || context.conflictingDrawers) return;
     if (variance !== 0n && !comment.trim()) { setError('Укажите причину расхождения.'); return; }
     setBusy(true); setError('');
-    try { onOpened(await client.post<PosShift>(`/stores/${storeId}/finance/cash-shifts`, { deviceId, openingCashMinor: counted, ...(comment.trim() ? { comment: comment.trim() } : {}) })); }
+    try { onOpened(await client.post<PosShift>(`/stores/${storeId}/employee-shifts`, { deviceId, openingCashMinor: counted, ...(comment.trim() ? { comment: comment.trim() } : {}) })); }
     catch (caught) { setError(errorText(caught)); }
     finally { setBusy(false); }
   }
-  return <Modal title="Открытие смены" onClose={onClose} action={{ label: 'ОТКРЫТЬ СМЕНУ', tone: 'primary', onClick: () => void open(), disabled: busy || previous === undefined }}>
-    <p className="cs-caption">Сверка денег в кассе</p>
-    <div className="cs-field"><span>Касса</span><strong>{storeName}</strong></div>
-    <label className="cs-input"><span>Сумма денег в кассе</span><MoneyInput autoFocus={desktopAutofocus()} disabled={busy || previous === undefined} valueMinor={counted} onMinorChange={setCounted} /></label>
-    {variance !== 0n && <div className="cs-note"><p>Расчётная сумма в кассе: <strong>{formatMinor(expected)} смн.</strong></p><p>Расхождение по кассе: <strong>{varianceLabel(variance)}</strong></p><p>Расхождение будет записано в смену с вашим комментарием.</p></div>}
-    {variance !== 0n && <label className={`cs-input${!comment.trim() ? ' is-required' : ''}`}><span>Комментарий *</span><textarea value={comment} onChange={event => setComment(event.target.value)} maxLength={1000} /></label>}
+  return <Modal title="Моя личная смена" onClose={onClose} action={{ label: context?.current ? 'ПРОДОЛЖИТЬ СВОЮ СМЕНУ' : 'ОТКРЫТЬ СВОЮ СМЕНУ', tone: 'primary', onClick: () => void open(), disabled: busy || !context || context.conflictingDrawers }}>
+    <p className="cs-caption">Личные продажи и проценты. Денежный ящик общий для магазина.</p>
+    <div className="cs-field"><span>Магазин</span><strong>{storeName}</strong></div>
+    {context?.conflictingDrawers && <p className="cs-error">В магазине несколько старых кассовых смен. Управляющему нужно сверить их в ЛК перед переходом на общий ящик.</p>}
+    {context?.drawer ? <div className="cs-note"><p>Общий остаток магазина: <strong>{formatMinor(context.drawer.expectedCashMinor)} смн.</strong></p><p>Он не вносится повторно при открытии вашей смены. С компьютера и телефона вы продолжите одну личную смену.</p></div> : context && !context.conflictingDrawers && <><p className="cs-caption">Вы открываете денежный ящик магазина первым. Пересчитайте наличные один раз.</p><label className="cs-input"><span>Наличные в общем ящике</span><MoneyInput autoFocus={desktopAutofocus()} disabled={busy} valueMinor={counted} onMinorChange={setCounted} /></label></>}
+    {variance !== 0n && <><p className="cs-note">Против остатка магазина: {varianceLabel(variance)}</p><label className="cs-input is-required"><span>Причина расхождения *</span><textarea value={comment} onChange={event => setComment(event.target.value)} maxLength={1000} /></label></>}
     {error && <p className="cs-error" role="alert">{error}</p>}
   </Modal>;
 }

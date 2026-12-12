@@ -19,6 +19,18 @@ const methodRows = (rows: PosMethodTotal[]) => rows.map(row => `  ${row.name}: $
 /** Plain text lines of the X/Z report, used for the receipt printer. */
 export function shiftReportLines(report: PosShiftReport): string[] {
   const { shift, sales, returns, customerPayments, cash } = report;
+  if (report.personal) return [
+    'ЛИЧНАЯ СМЕНА СОТРУДНИКА', shift.openedBy, shift.store.name,
+    shift.status === 'CLOSED' ? 'Завершена' : 'Работает',
+    `Открыта: ${new Date(shift.openedAt).toLocaleString('ru-RU')}`,
+    ...(shift.closedAt ? [`Завершена: ${new Date(shift.closedAt).toLocaleString('ru-RU')}`] : []),
+    `Мои продажи: ${sales.count} на ${formatMinor(sales.totalMinor)}`, ...methodRows(sales.byMethod),
+    `Возвраты: ${formatMinor(returns.amountMinor)}`,
+    `Погашение долгов: ${formatMinor(customerPayments.amountMinor)}`,
+    `Общий остаток магазина${shift.status === 'CLOSED' ? ' при завершении' : ''}: ${formatMinor(cash.expectedMinor)}`,
+    ...(report.reward ? [`Начислено по чекам: ${formatMinor(report.reward.earnedMinor)}`, `${shift.status === 'CLOSED' ? 'Выплачено' : 'Личный баланс к выплате'}: ${formatMinor(shift.status === 'CLOSED' ? report.reward.paidMinor : report.reward.payableMinor)}`] : []),
+    'Денежный ящик общий для магазина.',
+  ];
   const closed = shift.status === 'CLOSED';
   const closingVariance = BigInt(shift.closingVarianceMinor);
   const openingVariance = BigInt(shift.openingVarianceMinor);

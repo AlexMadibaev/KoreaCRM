@@ -22,7 +22,7 @@ export const discountImportSchema = z.object({
   })).min(1).max(5000),
   preview: z.string().regex(/^[a-f0-9]{64}$/).optional(),
 });
-export const debtPaymentSchema = z.object({ operationId: uuid, paymentMethodId: uuid, amountMinor: z.string().regex(/^[1-9]\d{0,17}$/), cashShiftId: uuid.optional() });
+export const debtPaymentSchema = z.object({ operationId: uuid, paymentMethodId: uuid, amountMinor: z.string().regex(/^[1-9]\d{0,17}$/), cashShiftId: uuid.optional(), employeeShiftId: uuid.optional() });
 
 export function parseInput<T extends z.ZodTypeAny>(schema: T, value: unknown): z.infer<T> {
   const result = schema.safeParse(value);

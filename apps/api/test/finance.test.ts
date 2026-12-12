@@ -126,13 +126,17 @@ test('repeated supplier payment returns its prior record without paying twice', 
 });
 
 test('cash operation replay does not change balance after a shift closes', async () => {
-  let shiftReads = 0;
+  let writes = 0;
   const existing = { id: 'operation-1', cashShiftId: shiftId, storeId, type: 'DEPOSIT', amountMinor: new Prisma.Decimal(50) };
-  const tx = { cashOperation: { findUnique: async () => existing }, cashShift: { findFirst: async () => { shiftReads++; return { status: 'CLOSED' }; } } };
+  const tx = {
+    cashOperation: { findUnique: async () => existing, create: async () => { writes++; } },
+    cashShift: { findFirst: async () => ({ status: 'CLOSED' }), update: async () => { writes++; } },
+    auditLog: { create: async () => { writes++; } },
+  };
   const db = { $transaction: async (callback: (client: typeof tx) => Promise<unknown>) => callback(tx) } as unknown as DatabaseService;
   const result = await new FinanceService(db).createCashOperation(storeId, shiftId, { operationId, type: 'DEPOSIT', amountMinor: '50', comment: 'Test' }, 'user-1');
   assert.equal(result.id, existing.id);
-  assert.equal(shiftReads, 0);
+  assert.equal(writes, 0);
 });
 
 test('cash withdrawal refuses a refund larger than the drawer balance', async () => {
@@ -253,7 +257,7 @@ test('closing books the shortage inside the same shift before closing it', async
     user: { findUniqueOrThrow: async () => ({ id: 'user-1', name: 'Cashier', rewardBalanceMinor: new Prisma.Decimal(0) }) },
     sale: { findMany: async () => [] },
     employeeRewardTransaction: { aggregate: async () => ({ _sum: { deltaMinor: null } }) },
-    employeeRewardPayout: { findUnique: async () => null },
+    employeeRewardPayout: { findFirst: async () => null },
     cashShift: { findFirst: async () => shift, update: async ({ data }: { data: Record<string, unknown> }) => { if (data.status) closed = data as never; else Object.assign(shift, data); return { ...shift, ...data }; } },
     cashOperation: { findUnique: async () => null, create: async ({ data }: { data: (typeof operations)[number] }) => { operations.push(data); return { id: 'operation-1', ...data }; } },
     auditLog: { create: async () => ({}) },
