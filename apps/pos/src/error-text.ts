@@ -34,6 +34,18 @@ export function translateError(text: string): string {
   return knownErrors[text] ?? text;
 }
 
+/** A rejected badge is not evidence that it needs to be replaced. */
+export function loginRejectionMessage(status: number, detail: string, codeLogin = false): string | null {
+  if ((status === 401 || status === 429) && detail === 'Too many login attempts') {
+    return 'Вход по коду временно ограничен из-за большого числа попыток. Подождите 15 минут перед повторным сканированием. Сейчас можно войти по логину и паролю.';
+  }
+  if (status !== 401) return null;
+  if (codeLogin || detail === 'Invalid scan code') {
+    return 'Код не принят. Проверьте, что сканируете свой действующий личный QR-код или штрихкод из личного кабинета. Также можно войти по логину и паролю.';
+  }
+  return 'Неверный логин или пароль. Проверьте данные и попробуйте ещё раз.';
+}
+
 // Tauri rejects commands with a plain string for Rust Result::Err(String).
 export function errorDetail(caught: unknown): string {
   if (caught instanceof Error) return caught.message;

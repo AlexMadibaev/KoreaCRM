@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { createCashierCodeAttemptGate, normalizeCashierCode, isCashierCode } from '../src/cashier-code-input.ts';
+import { createCashierCodeAttemptGate, normalizeCashierCode, isCashierCode, shouldClearRejectedCashierCode } from '../src/cashier-code-input.ts';
 import { createScannerInput } from '../src/scanner-input.ts';
 
 const payload = 'AbC_-0123456789'.padEnd(43, 'X');
@@ -73,4 +73,22 @@ test('manual/camera attempts suppress a second automatic submit, while changed c
   gate.inputChanged(ean);
   assert.equal(gate.claimAutomatic(ean), true);
   assert.equal(gate.claimAutomatic(ean), false);
+});
+
+test('a rejected badge clears only the unchanged scan so the next scan replaces it', () => {
+  for (const detail of ['Invalid scan code', 'Unauthorized', 'API returned 401']) {
+    assert.equal(shouldClearRejectedCashierCode(qr, qr, 401, detail), true);
+    assert.equal(shouldClearRejectedCashierCode(`\x02]Q3${qr}\x03`, qr, 401, detail), true);
+    assert.equal(shouldClearRejectedCashierCode(ean, qr, 401, detail), false, 'a newer scan entered while waiting must survive');
+    assert.equal(shouldClearRejectedCashierCode('', qr, 401, detail), false);
+  }
+  for (const [status, detail] of [[401, 'Too many login attempts'], [429, 'Too many login attempts'], [403, 'Invalid scan code'], [500, 'Invalid scan code']]) {
+    assert.equal(shouldClearRejectedCashierCode(qr, qr, status, detail), false);
+  }
+  const gate = createCashierCodeAttemptGate();
+  assert.equal(gate.claimAutomatic(qr), true);
+  const cleared = shouldClearRejectedCashierCode(qr, qr, 401, 'Invalid scan code') ? '' : qr;
+  gate.inputChanged(cleared);
+  assert.equal(gate.claimAutomatic(cleared), false, 'clearing a rejection cannot trigger a retry');
+  assert.equal(gate.claimAutomatic(ean), true, 'the next complete scan gets one automatic attempt');
 });

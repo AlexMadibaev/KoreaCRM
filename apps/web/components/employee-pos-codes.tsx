@@ -55,7 +55,7 @@ export function EmployeePosCodesCard({ codes, onClose }: { codes: EmployeePosCod
   }
   return <section id="employee-pos-codes" className="pos-code-print-card crm-panel p-5" aria-label="Коды входа в кассу">
     <div className="flex items-start justify-between gap-3"><div><p className="text-xs font-semibold uppercase tracking-wider text-violet-600">Вход в кассу</p><h2 className="mt-1 text-lg font-bold">{codes.employeeName}</h2></div><button type="button" aria-label="Закрыть коды" onClick={onClose} className="ks-button ks-button--secondary print:hidden">✕</button></div>
-    <p className="mt-3 text-xs leading-5 text-slate-600 print:hidden">Код можно повторно показать в личном кабинете. Перевыпуск отключит прежний бейдж.</p>
+    <p className="mt-3 text-xs leading-5 text-slate-600 print:hidden">Это действующий бейдж. Повторный просмотр и скачивание PDF сохраняют QR-код и штрихкод. Перевыпуск заменит оба кода.</p>
     <div ref={qr} className="mt-5 flex justify-center rounded-xl border border-slate-200 bg-white p-4"><QRCodeSVG value={codes.qrCode} size={190} level="M" marginSize={4} role="img" aria-label={`QR-код для входа сотрудника ${codes.employeeName}`} /></div>
     <p className="mt-2 text-center text-xs font-semibold text-slate-600">QR-код сотрудника</p>
     <div className="mt-5 rounded-xl border border-slate-200 bg-white px-2 py-4"><Ean13 value={codes.ean13} /></div>

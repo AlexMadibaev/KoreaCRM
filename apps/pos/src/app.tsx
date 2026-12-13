@@ -1,5 +1,5 @@
 import { usePosUpdate } from './pos-update';
-import { createCashierCodeAttemptGate, isCashierCode, normalizeCashierCode } from './cashier-code-input';
+import { createCashierCodeAttemptGate, isCashierCode, normalizeCashierCode, shouldClearRejectedCashierCode } from './cashier-code-input';
 import { getVersion } from '@tauri-apps/api/app';
 import { defaultIdleSeconds, PosIdleWarning, usePosIdle, validIdleSeconds } from './pos-idle';
 import { version as appVersion } from '../src-tauri/tauri.conf.json';
@@ -22,7 +22,7 @@ import { queuedSaleDetails } from './queued-sale-details';
 import { isLocalServerUrl, normalizeServerUrl } from './server-url';
 import { DebtsModal, JournalModal, ShiftsScreen } from './cloud-screens';
 import { printRows, receiptRows } from './print-layout';
-import { errorDetail, translateError } from './error-text';
+import { errorDetail, loginRejectionMessage, translateError } from './error-text';
 import { parkReceipt, switchReceipt, orderedReceipts, maxParkedReceipts, readParked, writeParked, type ParkedReceipt } from './parked-receipts';
 import { ProductImage, type CatalogItem, type PosCatalogProduct } from './product-results';
 import { Icon, Kbd, LineEditor, ProductGrid, Sheet, defaultCardView, hasOverlay } from './cloud-ui';
@@ -75,8 +75,10 @@ const message = (caught: unknown) => {
 const connectionFailed = (caught: unknown) => caught instanceof TypeError || caught instanceof DOMException && ['TimeoutError', 'AbortError'].includes(caught.name) || (caught instanceof ApiError && caught.status >= 500);
 const loginError = (caught: unknown, codeLogin = false) => {
   if (connectionFailed(caught)) return 'Не удалось подключиться. Проверьте интернет и адрес магазина в настройках подключения.';
-  if (caught instanceof ApiError && caught.status === 401 && caught.message === 'Invalid scan code') return 'Код кассира не найден или уже заменён. Выдайте новую карточку в разделе «Сотрудники и роли».';
-  if (caught instanceof ApiError && caught.status === 401) return codeLogin ? 'Код кассира не подошёл. Попросите администратора выдать новый.' : 'Неверный логин или пароль. Проверьте данные и попробуйте ещё раз.';
+  if (caught instanceof ApiError) {
+    const rejection = loginRejectionMessage(caught.status, caught.message, codeLogin);
+    if (rejection) return rejection;
+  }
   return message(caught);
 };
 const deviceRegistrationError = (caught: unknown) => {
@@ -434,6 +436,7 @@ export function App({ cabinetLaunch }: { cabinetLaunch?: CabinetPosBoot } = {}) 
     codeSignInBusy.current = true;
     code = normalizeCashierCode(code.trim());
     codeAttempts.current.markAttempt(code);
+    let codeAccepted = false;
     setBusy(true); setError('');
     try {
       if (!isCashierCode(code)) throw new Error('Код считан не полностью. Повторите сканирование QR-кода или штрихкода кассира.');
@@ -441,9 +444,19 @@ export function App({ cabinetLaunch }: { cabinetLaunch?: CabinetPosBoot } = {}) 
       const normalizedApiUrl = normalizeServerUrl(apiUrl);
       if (offlineNetwork) throw new TypeError('No internet connection');
       const identityLogin = await client.loginWithPosCode(code.trim(), storeConnection?.code);
+      codeAccepted = true;
       await finishOnlineSignIn(identityLogin, normalizedApiUrl, { mode: 'scan', value: code.trim() });
     } catch (caught) {
       await invalidateOfflineCredential(caught, code.trim(), 'scan', '');
+      if (!codeAccepted && caught instanceof ApiError && shouldClearRejectedCashierCode(code, code, caught.status, caught.message)) {
+        const input = scanRef.current;
+        if (!input || shouldClearRejectedCashierCode(input.value, code, caught.status, caught.message)) {
+          setScanCode(current => shouldClearRejectedCashierCode(current, code, caught.status, caught.message) ? '' : current);
+          if (input && desktopAutofocus()) window.requestAnimationFrame(() => {
+            if (scanRef.current === input && input.value === '' && desktopAutofocus()) input.focus();
+          });
+        }
+      }
       if (hasDesktopCache() && connectionFailed(caught)) {
         try {
           const normalizedApiUrl = normalizeServerUrl(apiUrl);

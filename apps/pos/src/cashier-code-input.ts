@@ -27,6 +27,11 @@ export function isCashierCode(value: string): boolean {
   return credentialPattern.test(normalizeCashierCode(value));
 }
 
+export function shouldClearRejectedCashierCode(current: string, rejected: string, status: number, detail: string): boolean {
+  return status === 401 && ['Invalid scan code', 'Unauthorized', 'API returned 401'].includes(detail)
+    && isCashierCode(rejected) && normalizeCashierCode(current) === normalizeCashierCode(rejected);
+}
+
 /** An authentication failure must not turn an unchanged badge into a retry loop. */
 export function createCashierCodeAttemptGate() {
   let input = '', attempted: string | null = null;

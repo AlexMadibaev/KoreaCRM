@@ -13,6 +13,13 @@ const userPublic = { id: true, name: true, login: true, active: true, deletedAt:
 const rolePublic = { id: true, code: true, name: true, system: true, deletedAt: true, permissions: { select: { permission: { select: { code: true } } } } } as const;
 const unique = (values: string[]) => [...new Set(values)];
 const isDuplicate = (error: unknown) => error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2002';
+const posCodeFields = { posQrHash: true, posEanHash: true, posCodesEncrypted: true } as const;
+
+function readStoredPosCodes(id: string, stored: Prisma.UserGetPayload<{ select: typeof posCodeFields }>) {
+  const codes = stored.posCodesEncrypted ? openPosCodes(id, stored.posCodesEncrypted) : null;
+  if (!codes || hashPosCode(codes.qrCode) !== stored.posQrHash || hashPosCode(codes.ean13) !== stored.posEanHash) return null;
+  return codes;
+}
 
 @Injectable()
 export class EmployeesService {
@@ -66,14 +73,26 @@ export class EmployeesService {
     return employee;
   }
 
-  async issuePosCodes(id: string, actor: AccessContext) {
+  async issuePosCodes(id: string, actor: AccessContext, replaceExisting = false) {
     const employee = await this.posCodeTarget(id, actor);
     if (!employee.active || !employee.role.permissions.some(item => item.permission.code === 'sales.create')) throw new BadRequestException('Employee must be active and allowed to sell');
-    const codes = newPosCodes();
-    await this.db.$transaction(async tx => {
-      await tx.user.update({ where: { id }, data: { posQrHash: hashPosCode(codes.qrCode), posEanHash: hashPosCode(codes.ean13), posCodesEncrypted: sealPosCodes(id, codes) } });
-      await tx.refreshToken.updateMany({ where: { userId: id, deviceId: { not: null }, revokedAt: null }, data: { revokedAt: new Date() } });
+    const codes = await this.db.$transaction(async tx => {
+      const stored = await tx.user.findUniqueOrThrow({ where: { id }, select: posCodeFields });
+      const hasCodes = Boolean(stored.posQrHash || stored.posEanHash);
+      if (hasCodes && !replaceExisting) {
+        const existing = readStoredPosCodes(id, stored);
+        if (!existing) throw new ConflictException('Сотруднику уже выдан бейдж. Для замены действующего кода подтвердите перевыпуск.');
+        return existing;
+      }
+      const issued = newPosCodes();
+      const updated = await tx.user.updateMany({
+        where: { id, active: true, deletedAt: null, ...stored },
+        data: { posQrHash: hashPosCode(issued.qrCode), posEanHash: hashPosCode(issued.ean13), posCodesEncrypted: sealPosCodes(id, issued) },
+      });
+      if (!updated.count) throw new ConflictException('Бейдж уже изменился. Откройте карточку сотрудника снова.');
+      if (hasCodes) await tx.refreshToken.updateMany({ where: { userId: id, deviceId: { not: null }, revokedAt: null }, data: { revokedAt: new Date() } });
       await tx.auditLog.create({ data: { userId: actor.userId, action: 'POS_CODES_ISSUED', entityType: 'User', entityId: id } });
+      return issued;
     });
     return { employeeName: employee.name, ...codes };
   }
@@ -81,9 +100,9 @@ export class EmployeesService {
   async getPosCodes(id: string, actor: AccessContext) {
     const employee = await this.posCodeTarget(id, actor);
     if (!employee.active || !employee.role.permissions.some(item => item.permission.code === 'sales.create')) throw new BadRequestException('Employee must be active and allowed to sell');
-    const stored = await this.db.user.findUniqueOrThrow({ where: { id }, select: { posQrHash: true, posEanHash: true, posCodesEncrypted: true } });
-    const codes = stored.posCodesEncrypted ? openPosCodes(id, stored.posCodesEncrypted) : null;
-    if (!codes || hashPosCode(codes.qrCode) !== stored.posQrHash || hashPosCode(codes.ean13) !== stored.posEanHash) return { available: false as const, hasCodes: Boolean(stored.posQrHash || stored.posEanHash) };
+    const stored = await this.db.user.findUniqueOrThrow({ where: { id }, select: posCodeFields });
+    const codes = readStoredPosCodes(id, stored);
+    if (!codes) return { available: false as const, hasCodes: Boolean(stored.posQrHash || stored.posEanHash) };
     return { available: true as const, employeeName: employee.name, ...codes };
   }
 
