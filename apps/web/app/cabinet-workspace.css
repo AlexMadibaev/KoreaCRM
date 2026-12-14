@@ -311,10 +311,15 @@
 .crm-shift-tabs button:focus-visible { outline: 2px solid var(--ks-color-brand); outline-offset: -2px; }
 .crm-shift-day h4 { margin: 14px 0 6px; font-size: 18px; font-weight: 400; }
 .crm-shift-doc, .crm-shift-money { display: flex; justify-content: space-between; gap: 16px; padding: 10px 12px; margin-bottom: 6px; border: 1px solid var(--ks-color-border); border-left-width: 3px; border-radius: 3px; background: var(--ks-color-surface); font-size: 12px; }
+button.crm-shift-doc { width: 100%; align-items: flex-start; color: var(--ks-color-ink); text-align: left; cursor: pointer; }
+button.crm-shift-doc:hover { background: var(--ks-color-brand-subtle); }
+button.crm-shift-doc:focus-visible { outline: 2px solid var(--ks-color-brand); outline-offset: 1px; }
 .crm-shift-doc.is-sale, .crm-shift-money.is-in { border-left-color: var(--ks-color-success, #2e9b6a); }
 .crm-shift-doc.is-return, .crm-shift-money.is-out { border-left-color: var(--ks-color-danger, #c2414b); }
 .crm-shift-doc strong, .crm-shift-money strong { font-size: 14px; font-weight: 500; display: inline-flex; align-items: center; gap: 4px; }
-.crm-shift-doc p, .crm-shift-money p { margin: 2px 0 0; color: var(--ks-color-text-muted); }
+.crm-shift-doc-details { min-width: 0; overflow-wrap: anywhere; }
+.crm-shift-doc-meta { display: block; }
+.crm-shift-doc-meta, .crm-shift-money p { margin: 2px 0 0; color: var(--ks-color-text-muted); }
 .crm-shift-doc-sum { display: grid; justify-items: end; gap: 2px; text-align: right; color: var(--ks-color-text-muted); white-space: nowrap; }
 .crm-shift-doc-sum strong { color: var(--ks-color-ink); }
 .crm-shift-money-sum { white-space: nowrap; }

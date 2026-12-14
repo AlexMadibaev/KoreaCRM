@@ -8,6 +8,7 @@ import { MoneyInput } from '@koreacrm/ui';
 import { CatalogShell } from '../../components/catalog-shell';
 import { FilterChip, FilterChips, dushanbeDay as day } from '../../components/filter-chip';
 import { CabinetDrawer } from '../../components/cabinet-drawer';
+import { DocumentCard, type Kind } from '../../components/document-card';
 import { ShiftCard, amount, shiftMoment, type ShiftRow } from '../../components/shift-card';
 import { api, queryString, withDiscrepancyComment } from '../../lib/api';
 import { shortDeviceCode } from '../../lib/device-kind';
@@ -55,6 +56,8 @@ function CashShifts() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [selected, setSelected] = useState<ShiftRow | null>(null);
+  const [receipt, setReceipt] = useState<{ kind: Kind; id: string } | null>(null);
+  const receiptTrigger = useRef<HTMLButtonElement | null>(null);
   const [hidden, setHidden] = useState<ColumnKey[]>([]);
   const [columnsOpen, setColumnsOpen] = useState(false);
   const [opening, setOpening] = useState(false);
@@ -82,6 +85,11 @@ function CashShifts() {
     finally { if (current === version.current) setLoading(false); }
   }, [from, to, storeId, employeeId, deviceId, status, page]);
   useEffect(() => { if (from && to && from <= to) void load(); }, [load, from, to]);
+  useEffect(() => {
+    if (receipt) return;
+    receiptTrigger.current?.focus({ preventScroll: true });
+    receiptTrigger.current = null;
+  }, [receipt]);
 
   const visible = columns.filter(key => !hidden.includes(key));
   const toggleColumn = (key: ColumnKey) => setHidden(current => {
@@ -93,7 +101,7 @@ function CashShifts() {
   const pages = journal ? Math.max(1, Math.ceil(journal.total / journal.limit)) : 1;
   const change = (apply: () => void) => { apply(); setPage(1); };
 
-  return <div className="crm-shifts"><EmployeeShiftsPanel stores={stores} storeId={storeId} canManage={can('finance.cash') && can('finance.view')} revision={journal?.total ?? 0} />
+  return <><div className="crm-shifts"><EmployeeShiftsPanel stores={stores} storeId={storeId} canManage={can('finance.cash') && can('finance.view')} revision={journal?.total ?? 0} />
     <div className="crm-shifts-toolbar">
       <FilterChips label="Фильтры смен">
         <FilterChip label="дата открытия">
@@ -155,9 +163,21 @@ function CashShifts() {
       <button type="button" className="ks-button ks-button--secondary crm-outline-button" disabled={page >= pages || loading} onClick={() => setPage(value => value + 1)}>Вперёд</button>
     </div>}
 
-    {selected && <ShiftCard key={selected.id} row={selected} canManage={can('finance.cash')} onClose={() => setSelected(null)} onChanged={() => void load()} />}
+    {selected && <ShiftCard
+      key={selected.id}
+      row={selected}
+      canManage={can('finance.cash')}
+      onClose={() => setSelected(null)}
+      onChanged={() => void load()}
+      onOpenReceipt={can('sales.view') ? (kind, id, trigger) => {
+        receiptTrigger.current = trigger;
+        setReceipt({ kind, id });
+      } : undefined}
+    />}
     {opening && <OpenShiftDrawer stores={stores} onClose={() => setOpening(false)} onOpened={() => { setOpening(false); void load(); }} />}
-  </div>;
+  </div>
+  {receipt && <DocumentCard key={`${receipt.kind}:${receipt.id}`} kind={receipt.kind} id={receipt.id} onClose={() => setReceipt(null)} onOpen={(kind, id) => setReceipt({ kind, id })} />}
+  </>;
 }
 
 function OpenShiftDrawer({ stores, onClose, onOpened }: { stores: Store[]; onClose: () => void; onOpened: () => void }) {

@@ -1,9 +1,10 @@
 'use client';
 
 import { FormEvent, useCallback, useEffect, useState } from 'react';
-import { ArrowDownLeft, ArrowUpRight, Calendar, Lock, LockOpen, Monitor, Store as StoreIcon, User } from 'lucide-react';
+import { ArrowDownLeft, ArrowUpRight, Calendar, ChevronRight, Lock, LockOpen, Monitor, Store as StoreIcon, User } from 'lucide-react';
 import { MoneyInput } from '@koreacrm/ui';
 import { CabinetDrawer } from './cabinet-drawer';
+import type { Kind } from './document-card';
 import { ShiftRewardConfirmation, type ShiftRewardPreview } from './shift-reward-confirmation';
 import { api, withDiscrepancyComment } from '../lib/api';
 import { shortDeviceCode } from '../lib/device-kind';
@@ -49,7 +50,7 @@ function Pair({ label, value }: { label: string; value: string }) {
   return <div className="crm-shift-pair"><span>{label}</span><strong>{value}</strong></div>;
 }
 
-export function ShiftCard({ row, canManage, onClose, onChanged }: { row: ShiftRow; canManage: boolean; onClose: () => void; onChanged: () => void }) {
+export function ShiftCard({ row, canManage, onClose, onChanged, onOpenReceipt }: { row: ShiftRow; canManage: boolean; onClose: () => void; onChanged: () => void; onOpenReceipt?: (kind: Kind, id: string, trigger: HTMLButtonElement) => void }) {
   const [report, setReport] = useState<Report | null>(null);
   const [activity, setActivity] = useState<Activity | null>(null);
   const [tab, setTab] = useState<'documents' | 'money' | 'products'>('documents');
@@ -171,10 +172,21 @@ export function ShiftCard({ row, canManage, onClose, onChanged }: { row: ShiftRo
       </div>
       {!activity && !error && <p role="status" className="crm-shift-empty">Загружаем операции…</p>}
       {activity && tab === 'documents' && (activity.documents.length ? groupByDay(activity.documents).map(group => <div key={group.day} className="crm-shift-day"><h4>{group.day}</h4>
-        {group.items.map(document => <article key={document.id} className={`crm-shift-doc ${document.kind === 'SALE' ? 'is-sale' : 'is-return'}`}>
-          <div><strong>{documentTitle(document)}</strong><p>Магазин {row.store} · клиент {document.customer}</p><p>{document.employee} · {timeFormat.format(new Date(document.createdAt))}{document.reason ? ` · ${document.reason}` : ''}</p></div>
-          <div className="crm-shift-doc-sum"><strong>{amount(document.amountMinor)} смн.</strong>{document.kind === 'SALE' && document.discountMinor !== '0' && <span>скидка {amount(document.discountMinor)}</span>}<span>{document.kind === 'SALE' && document.debtMinor !== '0' ? `в долг ${amount(document.debtMinor)} смн.` : 'Документ оплачен'}</span><span>{document.positions} поз.</span></div>
-        </article>)}</div>) : <p className="crm-shift-empty">В смене нет продаж и возвратов.</p>)}
+        {group.items.map(document => {
+          const kind = document.kind === 'RETURN' ? 'SALE_RETURN' : document.kind;
+          const className = `crm-shift-doc ${document.kind === 'SALE' ? 'is-sale' : 'is-return'}`;
+          const content = <>
+            <span className="crm-shift-doc-details">
+              <strong>{documentTitle(document)}{onOpenReceipt && <ChevronRight size={14} aria-hidden />}</strong>
+              <span className="crm-shift-doc-meta">Магазин {row.store} · клиент {document.customer}</span>
+              <span className="crm-shift-doc-meta">{document.employee} · {timeFormat.format(new Date(document.createdAt))}{document.reason ? ` · ${document.reason}` : ''}</span>
+            </span>
+            <span className="crm-shift-doc-sum"><strong>{amount(document.amountMinor)} смн.</strong>{document.kind === 'SALE' && document.discountMinor !== '0' && <span>скидка {amount(document.discountMinor)}</span>}<span>{document.kind === 'SALE' && document.debtMinor !== '0' ? `в долг ${amount(document.debtMinor)} смн.` : 'Документ оплачен'}</span><span>{document.positions} поз.</span></span>
+          </>;
+          return onOpenReceipt
+            ? <button key={`${kind}:${document.id}`} type="button" className={`ks-control ${className}`} aria-haspopup="dialog" onClick={event => onOpenReceipt(kind, document.id, event.currentTarget)}>{content}</button>
+            : <article key={`${kind}:${document.id}`} className={className}>{content}</article>;
+        })}</div>) : <p className="crm-shift-empty">В смене нет продаж и возвратов.</p>)}
       {activity && tab === 'money' && (activity.money.length ? groupByDay(activity.money).map(group => <div key={group.day} className="crm-shift-day"><h4>{group.day}</h4>
         {group.items.map((entry, index) => <article key={`${entry.createdAt}-${index}`} className={`crm-shift-money ${entry.direction === 'IN' ? 'is-in' : 'is-out'}`}>
           <div><strong>{entry.direction === 'IN' ? <ArrowDownLeft size={14} aria-hidden /> : <ArrowUpRight size={14} aria-hidden />} {entry.direction === 'IN' ? 'Приход' : 'Расход'}</strong>
