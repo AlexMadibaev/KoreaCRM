@@ -686,7 +686,12 @@ const server = createServer(async (request, response) => {
   if (request.method === 'GET' && path === `/stores/${store.id}/pos-products`) {
     const search = (url.searchParams.get('search') ?? '').toLocaleLowerCase('ru');
     const categoryId = url.searchParams.get('categoryId');
-    return send(response, 200, page(products.filter(product => product.status === 'ACTIVE' && (!categoryId || (product.categoryId ?? categories[0].id) === categoryId) && `${product.name} ${product.sku} ${product.barcodes.map(code => code.value).join(' ')}`.toLocaleLowerCase('ru').includes(search)).map(product => ({ id: product.id, name: product.name, sku: product.sku, categoryId: product.categoryId ?? categories[0].id, status: product.status, barcodes: product.barcodes, images: product.images ?? [], priceMinor: product.priceMinor, availableQuantity: Math.max(0, product.quantity), active: true }))));
+    const sku = url.searchParams.get('sku');
+    const catalog = products.filter(product => product.status === 'ACTIVE'
+      && (!sku || product.sku === sku)
+      && (!categoryId || (product.categoryId ?? categories[0].id) === categoryId)
+      && `${product.name} ${product.sku} ${product.barcodes.map(code => code.value).join(' ')}`.toLocaleLowerCase('ru').includes(search));
+    return send(response, 200, page(catalog.map(product => ({ id: product.id, name: product.name, sku: product.sku, categoryId: product.categoryId ?? categories[0].id, status: product.status, barcodes: product.barcodes, images: product.images ?? [], priceMinor: product.priceMinor, availableQuantity: Math.max(0, product.quantity), active: true }))));
   }
   if (request.method === 'POST' && path === '/products') {
     if (!body.name?.trim() || !body.sku?.trim()) return error(response, 400, 'Укажите название и SKU');

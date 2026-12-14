@@ -9,7 +9,7 @@ import { lookupBarcode } from './barcode-lookup';
 import { createScannerInput } from './scanner-input';
 import { invoke } from '@tauri-apps/api/core';
 import { Button } from '@koreacrm/ui';
-import type { PosCustomer, PosPage, PosPaymentMethod, PosProduct, PosSale, PosSettings, PosShift, PosEmployeeShiftContext, PosStock, PosStore, PosPasswordContext } from '@koreacrm/types';
+import type { PosCustomer, PosPage, PosPaymentMethod, PosProduct, PosSale, PosShift, PosEmployeeShiftContext, PosStore, PosPasswordContext } from '@koreacrm/types';
 import { calculateCartWithDiscount, discountBasisPoints, formatMinor, validatePayments } from './calculations';
 import { loyaltyPercent, usesNewRules, type LoyaltySettings } from './loyalty';
 import { buildEscPosReceipt } from './escpos';
@@ -28,7 +28,7 @@ import { ProductImage, type CatalogItem, type PosCatalogProduct } from './produc
 import { Icon, Kbd, LineEditor, ProductGrid, Sheet, defaultCardView, hasOverlay } from './cloud-ui';
 import { PaymentScreen, SaleSuccess, type GiftCardLookup, type PaymentPart } from './cloud-payment';
 import { CatalogModePopover, CustomerCreateModal, CustomerPickerModal, OpenShiftModal, PopoverMenu, QueueModal, ReceiptDiscountModal, ReturnReasonModal, SettingsPanel, useClock, type NewCustomer, type PosSettingsState } from './cloud-dialogs';
-import { categoryNotice as categoryNoticeFor, filterCachedProducts, posCatalogPath, type PosCategory } from './catalog-filters';
+import { categoryNotice as categoryNoticeFor, filterCachedProducts, posCatalogPath, readPosSaleOffer, type PosCategory } from './catalog-filters';
 import { readStoreConnection, requireMatchingStore, saveStoreConnection } from './store-connection';
 import { createSearchCatalog, searchProducts } from './product-search';
 import { desktopAutofocus, useMobileLayout } from './mobile-layout';
@@ -37,16 +37,14 @@ import { ReceiptTabs } from './receipt-tabs';
 import { useVisualViewport } from './visual-viewport';
 import { webPosDeviceId, type CabinetPosBoot } from './web-pos-launch';
 import { posStoreView } from './pos-store-label';
+import { isDefiniteSaleRejection, readPendingSale, removePendingSale, savePendingSale, type PendingSale, type SaleRequest } from './pending-sale';
 
 const CameraCodeScanner = lazy(() => import('./camera-code-scanner').then(module => ({ default: module.CameraCodeScanner })));
 type Overlay = null | 'pay' | 'customer' | 'customerCreate' | 'queue' | 'discount' | 'openShift' | 'menu' | 'more' | 'catalogMode' | 'returnReason';
 
 type Line = { product: Pick<PosProduct, 'id' | 'name' | 'sku' | 'brandId' | 'categoryId'>; imageKey?: string; quantity: number; available: number; priceMinor: number; discountMinor: string };
-type SaleRequest = { operationId: string; deviceId: string; cashShiftId?: string; employeeShiftId?: string; customerId?: string; sellerId?: string; comment?: string; manualDiscount?: boolean; items: { productId: string; quantity: number; priceMinor: string; discountMinor: string }[]; payments: { paymentMethodId: string; amountMinor: string; reference?: string }[] };
-type PendingSale = { storeId: string; request: SaleRequest };
 const defaultApiUrl = import.meta.env.VITE_API_URL ?? (import.meta.env.VITE_MOBILE_POS === 'true' ? `${window.location.origin}/api` : '');
 const apiUrlKey = 'koreacrm-pos-api-url-v1';
-const pendingKey = 'koreacrm-pos-pending-sale-v1';
 const loyaltyKey = 'koreacrm-pos-loyalty-v1';
 const deviceKey = 'koreacrm-pos-device-v1';
 const savedStoreKey = 'koreacrm-pos-store-v1';
@@ -183,7 +181,8 @@ export function App({ cabinetLaunch }: { cabinetLaunch?: CabinetPosBoot } = {}) 
   const [categoryNotice, setCategoryNotice] = useState('');
   const [catalogPage, setCatalogPage] = useState(1), [catalogTotal, setCatalogTotal] = useState(0), [catalogLoading, setCatalogLoading] = useState(false);
   const [stockNotice, setStockNotice] = useState('');
-  const [receipt, setReceipt] = useState<PosSale | null>(null), [pending, setPending] = useState<PendingSale | null>(() => { try { const saved = localStorage.getItem(pendingKey); return saved ? JSON.parse(saved) as PendingSale : null; } catch { return null; } });
+  const [receipt, setReceipt] = useState<PosSale | null>(null), [pending, setPending] = useState<PendingSale | null>(() => readPendingSale(localStorage));
+  const saleSubmissionBusy = useRef(false);
   const [error, setError] = useState(''), [busy, setBusy] = useState(false), [printerHost, setPrinterHost] = useState(() => localStorage.getItem('koreacrm-pos-printer-host') ?? '');
   const searchRef = useRef<HTMLInputElement>(null), scanRef = useRef<HTMLInputElement>(null);
   const codeSignInBusy = useRef(false);
@@ -233,6 +232,7 @@ export function App({ cabinetLaunch }: { cabinetLaunch?: CabinetPosBoot } = {}) 
   useEffect(() => {
     if (!signedIn || !deviceReady || !draftKey || pending) return;
     const save = () => {
+      if (saleSubmissionBusy.current) return;
       try {
         localStorage.setItem(draftKey, JSON.stringify({ lines: cart, customer: selectedCustomer ?? null, discount: receiptDiscount.toString(), returnMode, activeReceipt }));
       } catch { setError('Не удалось сохранить текущий чек на компьютере. Не закрывайте кассу до завершения продажи.'); }
@@ -352,6 +352,7 @@ export function App({ cabinetLaunch }: { cabinetLaunch?: CabinetPosBoot } = {}) 
       const chosen = matched && posStoreView(matched);
       if (!chosen) throw new Error('Вы не назначены в магазин этой кассы. Обратитесь к администратору.');
       if (pending && pending.storeId !== chosen.id) throw new Error('Сначала отправьте незавершённую продажу прежнего магазина. Обратитесь к администратору.');
+      if (pending?.giftPayment && (pending.giftPayment.userId !== me.userId || pending.giftPayment.apiUrl !== normalizedApiUrl || pending.request.deviceId !== deviceId)) throw new Error('Для проверки оплаты гифт-картой войдите под тем же кассиром на кассе, где её приняли.');
       // The till connects to the chosen store on its own; the cashier never has to press a button for it.
       setRegistrationRequested(true);
       if (hasDesktopCache() && offlineCredential) {
@@ -832,10 +833,8 @@ export function App({ cabinetLaunch }: { cabinetLaunch?: CabinetPosBoot } = {}) 
       let available: number, priceMinor: number;
       try {
         if (offlineSignedIn || offlineNetwork) throw new TypeError('Offline session');
-        const [settings, stock] = await Promise.all([client.get<PosSettings>(`/stores/${storeId}/products/${product.id}/settings`), client.get<PosPage<PosStock>>(`/stores/${storeId}/stock?search=${encodeURIComponent(product.sku)}&limit=20`)]);
-        const row = stock.items.find(item => item.productId === product.id);
-        if (!settings?.active || settings.priceMinor === null) throw new Error('У товара нет активной цены');
-        available = row ? row.quantity - row.reservedQuantity : 0; priceMinor = settings.priceMinor; setServerReachable(true);
+        ({ priceMinor, available } = await readPosSaleOffer(client, storeId, product));
+        setServerReachable(true);
       } catch (caught) {
         if (!hasDesktopCache() || !userId || !storeId || !connectionFailed(caught)) throw caught;
         const cached = (await readCachedProducts(userId, storeId)).find(item => item.id === product.id);
@@ -938,13 +937,18 @@ export function App({ cabinetLaunch }: { cabinetLaunch?: CabinetPosBoot } = {}) 
     setShift(updated); await persistShift(updated);
   }
   async function sendSale(payload: PendingSale): Promise<PosSale> {
+    if (payload.giftPayment) {
+      if (offlineSignedIn || offlineNetwork) throw new Error('Для подтверждения оплаты гифт-картой нужна связь с сервером.');
+      if (payload.storeId !== storeId || payload.request.deviceId !== deviceId || payload.giftPayment.userId !== userId || payload.giftPayment.apiUrl !== clientBaseUrl) throw new Error('Для проверки оплаты гифт-картой войдите под тем же кассиром на кассе, где её приняли.');
+    }
     const sale = await client.post<PosSale>(`/stores/${payload.storeId}/sales`, payload.request);
+    if (payload.giftPayment && (!sale?.id || !sale.number || !Array.isArray(sale.payments))) throw new Error('Сервер не подтвердил оплату гифт-картой. Проверьте продажу повторно.');
     setServerReachable(true);
     const buyer = sale.customer;
     if (buyer?.discountPercent !== undefined) setCustomers(current =>
       [buyer, ...current.filter(customer => customer.id !== buyer.id)],
     );
-    localStorage.removeItem(pendingKey); setPending(null); setReceipt(sale); setReceiptScreen('sale');
+    setReceipt(sale); setReceiptScreen('sale');
     setSalesRevision(value => value + 1);
     if (payload.request.payments.some(part => methods.find(method => method.id === part.paymentMethodId)?.kind === 'BONUS')) {
       try { const updated = await client.get<PosPage<PosCustomer>>('/customers?limit=100'); setCustomers(updated.items); }
@@ -960,30 +964,57 @@ export function App({ cabinetLaunch }: { cabinetLaunch?: CabinetPosBoot } = {}) 
       }
     }
     finishReceipt();
+    if (payload.giftPayment && draftKey) {
+      localStorage.removeItem(draftKey);
+      idleDrafts.current.delete(draftKey);
+    }
+    removePendingSale(localStorage, payload.request.operationId);
+    setPending(current => current?.request.operationId === payload.request.operationId ? null : current);
     return sale;
   }
-  function clearRejectedAttempt(caught: unknown) { if (caught instanceof ApiError && caught.status >= 400 && caught.status < 500 && caught.status !== 401 && caught.status !== 403) { localStorage.removeItem(pendingKey); setPending(null); } }
-  async function retryPending() { if (!pending) return; setBusy(true); setError(''); try { setSuccess({ totals: { subtotal: 0n, discount: 0n, total: BigInt(pending.request.payments.reduce((sum, part) => sum + BigInt(part.amountMinor), 0n)) }, parts: [], change: 0n, sale: await sendSale(pending) }); } catch (caught) { clearRejectedAttempt(caught); setError(message(caught)); } finally { setBusy(false); } }
-  async function completeSale(parts: PaymentPart[], change: bigint, print: boolean, comment = '') {
-    if (!deviceReady || busy) return;
-    const totals = cartTotal;
-    if (!totals) return;
-    const finish = (sale: PosSale | null) => { setSuccess({ totals: { subtotal: totals.subtotal, discount: totals.discount, total: totals.total }, parts, change, sale }); setPayOpen(false); setOverlay(null); if (sale && print) void printSale(sale); };
+  function clearRejectedAttempt(caught: unknown, attempt: PendingSale | null) {
+    if (!attempt || !(caught instanceof ApiError) || !isDefiniteSaleRejection(caught.status, caught.message, Boolean(attempt.giftPayment))) return;
+    removePendingSale(localStorage, attempt.request.operationId);
+    setPending(current => current?.request.operationId === attempt.request.operationId ? null : current);
+  }
+  async function retryPending() {
+    if (!pending || busy || saleSubmissionBusy.current) return;
+    saleSubmissionBusy.current = true;
+    setBusy(true); setError('');
     try {
-      if (pending) { setBusy(true); setError(''); await sendSale(pending); finish(null); return; }
+      const sale = await sendSale(pending);
+      const total = BigInt(sale.totalMinor);
+      const discount = BigInt(sale.discountMinor);
+      const parts = sale.payments.map(({ paymentMethod, amountMinor }) => ({
+        methodId: paymentMethod.id, kind: paymentMethod.kind, name: paymentMethod.name, amountMinor: BigInt(amountMinor), reference: '',
+      }));
+      setSuccess({ totals: { subtotal: total + discount, discount, total }, parts, change: BigInt(pending.giftPayment?.changeMinor ?? '0'), sale });
+      setPayOpen(false); setOverlay(null);
+    } catch (caught) {
+      clearRejectedAttempt(caught, pending);
+      setError(message(caught));
+    } finally {
+      saleSubmissionBusy.current = false;
+      setBusy(false);
+    }
+  }
+  async function completeSale(parts: PaymentPart[], change: bigint, print: boolean, comment = '') {
+    if (!deviceReady || busy || saleSubmissionBusy.current) return;
+    const totals = cartTotal;
+    if (!totals) { if (pending) await retryPending(); return; }
+    const finish = (sale: PosSale | null) => { setSuccess({ totals: { subtotal: totals.subtotal, discount: totals.discount, total: totals.total }, parts, change, sale }); setPayOpen(false); setOverlay(null); if (sale && print) void printSale(sale); };
+    let attempt = pending;
+    saleSubmissionBusy.current = true;
+    try {
+      if (attempt) { setBusy(true); setError(''); finish(await sendSale(attempt)); return; }
       const rows = parts.map(part => ({ methodId: part.methodId, amountMinor: part.amountMinor.toString(), kind: part.kind }));
       const cash = rows.some(row => row.kind === 'CASH');
       validatePayments(rows, totals.total, customerId || null, cash ? shift?.id ?? null : null, selectedCustomer?.bonusBalanceMinor ?? '0');
       const request: SaleRequest = { operationId: crypto.randomUUID(), deviceId, ...(shift ? { cashShiftId: shift.id, employeeShiftId: shift.employeeShiftId } : {}), ...(customerId ? { customerId } : {}), ...(comment ? { comment } : {}), items: cart.map((line, index) => ({ productId: line.product.id, quantity: line.quantity, priceMinor: String(line.priceMinor), discountMinor: totals.lines[index]!.discountMinor.toString() })), ...(manualMode ? { manualDiscount: true } : {}), payments: parts.map(part => ({ paymentMethodId: part.methodId, amountMinor: part.amountMinor.toString(), ...(part.reference ? { reference: part.reference } : {}) })) };
       const clearSale = () => { finishReceipt(); setReceipt(null); };
-      // A gift card is spent on the server at once; such a sale is never queued, so the card cannot be spent twice.
-      if (parts.some(part => part.kind === 'GIFT_CARD')) {
-        if (offlineSignedIn || offlineNetwork) throw new Error('Оплата гифт-картой работает только при связи с сервером.');
-        setBusy(true); setError('');
-        finish(await sendSale({ storeId, request }));
-        return;
-      }
-      if (hasDesktopCache()) {
+      const giftPayment = parts.some(part => part.kind === 'GIFT_CARD');
+      if (giftPayment && (offlineSignedIn || offlineNetwork)) throw new Error('Оплата гифт-картой работает только при связи с сервером.');
+      if (!giftPayment && hasDesktopCache()) {
         setBusy(true); setError(''); setQueueNotice('');
         await enqueueSale(userId, storeId, request.operationId, request);
         await refreshQueueSummary().catch(caught => setQueueNotice(`Продажа сохранена, но её статус пока не обновился: ${message(caught)}`));
@@ -1009,12 +1040,18 @@ export function App({ cabinetLaunch }: { cabinetLaunch?: CabinetPosBoot } = {}) 
         }
         return;
       }
-      const attempt = { storeId, request }; localStorage.setItem(pendingKey, JSON.stringify(attempt)); setPending(attempt); setBusy(true); setError('');
+      // Persist the exact online request before contacting the server. Gift cards never enter the offline queue.
+      attempt = { storeId, request, ...(giftPayment ? { giftPayment: { apiUrl: clientBaseUrl, userId, changeMinor: change.toString() } } : {}) };
+      savePendingSale(localStorage, attempt);
+      setPending(attempt); setBusy(true); setError('');
       finish(await sendSale(attempt));
     } catch (caught) {
-      clearRejectedAttempt(caught);
+      clearRejectedAttempt(caught, attempt);
       setError(message(caught));
-    } finally { setBusy(false); }
+    } finally {
+      saleSubmissionBusy.current = false;
+      setBusy(false);
+    }
   }
   if (cabinetConnecting) return <main className="web-pos-entry"><section className="panel" role="status"><h1>Входим в кассу…</h1><p>Загружаем магазин и права сотрудника.</p></section></main>;
   if (!signedIn) return <>{update.notification}<main className="login" inert={update.installing}><div className="login-shell">
@@ -1070,6 +1107,7 @@ export function App({ cabinetLaunch }: { cabinetLaunch?: CabinetPosBoot } = {}) 
   const syncPanel = <section id="sync" className="panel sync-screen"><div className="screen-heading"><p>Каждый чек отправляется сразу после продажи. Если связь прервётся, касса сохранит чек и отправит его при восстановлении связи.</p></div><div className="sync-center"><div><strong>{offlineNetwork || !serverReachable ? 'Нет связи · чеки сохраняются на кассе' : unsent > 0 ? 'Связь есть · отправляем сохранённые чеки' : 'Связь есть · автоматическая отправка включена'}</strong><span>{unsent > 0 ? `Ожидают отправки: ${unsent} · ` : 'Неотправленных чеков нет · '}Нужна проверка: {queueSummary?.conflicts ?? 0} · Отправлено с этой кассы: {queueSummary?.synced ?? 0}</span><span>{queueSummary?.lastSyncedAt ? `Последняя отправка: ${new Date(queueSummary.lastSyncedAt).toLocaleString('ru-RU')}` : 'Продаж с этой кассы пока не было'}</span></div>{(queueSummary?.pending ?? 0) + (queueSummary?.errors ?? 0) > 0 && <button type="button" onClick={() => void syncQueuedSales(true)} disabled={!deviceReady || offlineNetwork || offlineSignedIn}>Повторить отправку</button>}</div><div className="sync-catalog"><div><strong>Товары без связи</strong><p>{cacheBusy ? cacheProgress || 'Обновляем товары…' : cacheStatus?.lastSyncedAt ? `Сохранено ${cacheStatus.productCount} ${russianCount(cacheStatus.productCount, 'товар', 'товара', 'товаров')} · клиентов: ${cacheStatus.customerCount}` : 'Товары ещё не сохранены'}</p></div><button type="button" disabled={cacheBusy || offlineSignedIn} onClick={() => void updateLocalCache()}>Обновить товары</button></div>{cacheError && <p className="cache-warning">Не удалось обновить товары: {cacheError}</p>}{databaseHealth && <p className="stock-notice">Локальная база: {databaseHealth.integrity === 'ok' ? 'исправна' : 'обнаружена ошибка, требуется восстановление из копии'}</p>}<details className="sync-support"><summary>Сведения для поддержки</summary><p>Номер кассы: {deviceId}</p></details>{queueEntries.filter(entry => entry.status === 'CONFLICT').map(entry => <ConflictSaleCard key={entry.operationId} entry={entry} methods={methods} disabled={busy || offlineSignedIn || !deviceReady || !serverReachable} onRetry={() => void retryConflict(entry)} />)}</section>;
   const notices = [error && { tone: 'error', text: error, clear: () => setError('') }, !deviceReady && deviceError && { tone: 'error', text: deviceError }, stockNotice && { tone: 'info', text: stockNotice, clear: () => setStockNotice('') }, queueNotice && { tone: 'info', text: queueNotice, clear: () => setQueueNotice('') }].filter(Boolean) as { tone: string; text: string; clear?: () => void }[];
 
+  const pendingSaleNotice = pending && <div className="cs-notices"><p className="cs-notice is-error">Не удалось получить подтверждение предыдущей продажи. Повтор отправит тот же чек. <button type="button" className="cs-text-button is-accent" disabled={busy || !deviceReady || storeId !== pending.storeId || Boolean(pending.giftPayment && (offlineSignedIn || offlineNetwork))} onClick={() => void retryPending()}>ПРОВЕРИТЬ ПРОДАЖУ</button></p></div>;
   const openReceiptTabs = orderedReceipts([...parked, { ...activeReceipt, createdAt: '', lines: cart, customer: selectedCustomer ?? null, returnMode }]).map(value => ({
     id: value.id, label: value.label, quantity: value.lines.reduce((count, line) => count + line.quantity, 0),
     customerName: value.customer ? `${value.customer.firstName} ${value.customer.lastName ?? ''}`.trim() : '', returning: value.returnMode,
@@ -1085,7 +1123,7 @@ export function App({ cabinetLaunch }: { cabinetLaunch?: CabinetPosBoot } = {}) 
         <button type="button" className="cs-scan-product" aria-label="Сканировать штрихкод товара камерой" disabled={!shift || !deviceReady || busy || Boolean(pending) || !can('sales.create')} onClick={() => setProductCamera(true)}><Icon name="camera" size={24} /></button>
       </header>
       {notices.length > 0 && <div className="cs-notices">{notices.map((notice, index) => <p key={index} className={`cs-notice is-${notice.tone}`} role={notice.tone === 'error' ? 'alert' : 'status'}>{notice.text}{notice.clear && <button type="button" aria-label="Скрыть" onClick={notice.clear}><Icon name="close" size={16} /></button>}</p>)}</div>}
-      {pending && <div className="cs-notices"><p className="cs-notice is-error">Не удалось получить подтверждение предыдущей продажи. Проверьте её, чтобы не провести дважды. <button type="button" className="cs-text-button is-accent" disabled={busy || !deviceReady || storeId !== pending.storeId} onClick={() => void retryPending()}>ПРОВЕРИТЬ ПРОДАЖУ</button></p></div>}
+      {(!mobile || mobileView === 'catalog') && pendingSaleNotice}
       <div className="cs-catalog">
         {catalogMode === 'categories' ? <ul className="cs-categories">
           <li><button type="button" className={categoryId === 'all' ? 'is-on' : ''} onClick={() => { setCatalogPage(1); setCategoryId('all'); setCatalogMode('products'); }}>Все товары</button></li>
@@ -1117,6 +1155,7 @@ export function App({ cabinetLaunch }: { cabinetLaunch?: CabinetPosBoot } = {}) 
     </section>
     <div className="cs-divider" />
     <section className={`cs-right${returnMode ? ' is-return' : ''}`}>
+      {mobile && mobileView === 'receipt' && pendingSaleNotice}
       {mobile && mobileView === 'receipt' && notices.length > 0 && <div className="cs-notices">{notices.map((notice, index) => <p key={index} className={`cs-notice is-${notice.tone}`} role={notice.tone === 'error' ? 'alert' : 'status'}>{notice.text}{notice.clear && <button type="button" aria-label="Скрыть" onClick={notice.clear}><Icon name="close" size={16} /></button>}</p>)}</div>}
       {receiptSwitcher}
       <header className="cs-bar">
@@ -1184,11 +1223,11 @@ export function App({ cabinetLaunch }: { cabinetLaunch?: CabinetPosBoot } = {}) 
     {overlay === 'openShift' && <OpenShiftModal client={client} storeId={storeId} deviceId={deviceId} storeName={storeName} errorText={message} onOpened={opened => { shiftStateRevision.current += 1; setShift(opened); void persistShift(opened); setOverlay(null); flashNotice('Смена открыта.'); }} onClose={() => setOverlay(null)} />}
     {overlay === 'returnReason' && <ReturnReasonModal totalMinor={totalsView.total} busy={busy} onConfirm={reason => void returnWithoutReceipt(reason)} onClose={() => setOverlay(null)} />}
     {editedLine && <LineEditor name={editedLine.product.name} imageKey={editedLine.imageKey} apiUrl={client.baseUrl()} priceMinor={editedLine.priceMinor} quantity={editedLine.quantity} available={editedLine.available} discountMinor={editedLine.discountMinor} canDiscount={canManualDiscount} onApply={(quantity, discountMinor) => { setCart(current => current.map(item => item.product.id === editedLine.product.id ? { ...item, quantity, discountMinor } : item)); setLineEditId(''); }} onClose={() => setLineEditId('')} />}
-    {payOpen && overlay === 'pay' && <PaymentScreen totals={totalsView} methods={newRules ? methods : methods.filter(method => method.kind !== 'GIFT_CARD')} onLookupGiftCard={code => client.get<GiftCardLookup>(`/gift-cards/lookup/${encodeURIComponent(code)}`)} customer={selectedCustomer ?? null} shiftOpen={Boolean(shift)} busy={busy} printDefault={settings.printByDefault} onChangeCustomer={() => setOverlay('customer')} onComplete={(parts, change, print, comment) => void completeSale(parts, change, print, comment)} onClose={() => { setPayOpen(false); setOverlay(null); }} />}
+    {payOpen && overlay === 'pay' && <PaymentScreen totals={totalsView} methods={newRules ? methods : methods.filter(method => method.kind !== 'GIFT_CARD')} onLookupGiftCard={code => client.get<GiftCardLookup>(`/gift-cards/lookup/${encodeURIComponent(code)}`)} customer={selectedCustomer ?? null} shiftOpen={Boolean(shift)} busy={busy} pending={Boolean(pending)} submissionError={error} printDefault={settings.printByDefault} onChangeCustomer={() => setOverlay('customer')} onComplete={(parts, change, print, comment) => void completeSale(parts, change, print, comment)} onClose={() => { setPayOpen(false); setOverlay(null); }} />}
     {success && <SaleSuccess totals={success.totals} methods={methods} parts={success.parts} change={success.change} onPrint={success.sale ? () => void printSale(success.sale!) : undefined} onClose={() => { setSuccess(null); window.setTimeout(() => focusSearch(), 0); }} />}
 
     {journalOpen && <JournalModal key={mobile ? 'mobile' : 'desktop'} floating={!mobile} client={client} storeId={storeId} deviceId={deviceId} shift={shift} canReturn={can('sales.return') && !pending && !projectedShift?.queuedCashMinor} printerHost={printerHost} errorText={message} onPrint={sale => void printSale(sale)} onReturned={() => { setSalesRevision(value => value + 1); void refreshShift().catch(caught => setError(message(caught))); }} onClose={() => setJournalOpen(false)} />}
-    {sheet === 'debts' && <DebtsModal client={client} storeId={storeId} shift={shift} methods={methods} canPay={can('finance.customer_pay')} errorText={message} onPaid={cash => { if (cash) void refreshShift().catch(caught => setError(message(caught))); }} onClose={() => setJournalOpen(false)} />}
+    {sheet === 'debts' && <DebtsModal client={client} storeId={storeId} shift={shift} methods={methods} canPay={can('finance.customer_pay')} errorText={message} onPaid={cash => { if (cash) void refreshShift().catch(caught => setError(message(caught))); }} onClose={() => setSheet(null)} />}
     {sheet === 'shift' && <Sheet title="Мои личные смены" onClose={() => setSheet(null)}><ShiftsScreen hasQueuedSales={hasCurrentShiftQueue} client={client} storeId={storeId} deviceId={deviceId} current={shift} canManage={can('finance.cash')} queuedCashMinor={projectedShift?.queuedCashMinor ?? 0n} printerHost={printerHost} errorText={message} onClosed={() => { shiftStateRevision.current += 1; setShift(null); setReturnMode(false); void persistShift(null); flashNotice('Смена закрыта.'); }} onCashChanged={() => void refreshShift().catch(caught => setError(message(caught)))} /></Sheet>}
     {sheet === 'sync' && <Sheet title="Непроведённые продажи" onClose={() => setSheet(null)}>{syncPanel}</Sheet>}
     {sheet === 'settings' && <Sheet title="Настройки кассы" onClose={() => setSheet(null)}><SettingsPanel value={{ ...settings, printerHost }} version={installedVersion} update={update} canEditIdle={managerSession && !mobileSession} onChange={next => { setSettings(next); setPrinterHost(next.printerHost); localStorage.setItem('koreacrm-pos-printer-host', next.printerHost); }} /></Sheet>}

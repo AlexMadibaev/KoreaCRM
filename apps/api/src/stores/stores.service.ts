@@ -38,7 +38,24 @@ export class StoresService {
     if (!access.allStores) throw new ForbiddenException('Создавать магазины может только владелец сети');
     try {
       const store = await this.db.$transaction(async tx => {
+        // The Store INSERT locks out network price updates until the new settings are ready.
         const created = await tx.store.create({ data: { name: input.name, code: input.code, address: input.address || null, phone: input.phone || null } });
+        const existing = { id: { not: created.id }, deletedAt: null };
+        const ayni = await tx.store.findFirst({
+          where: { ...existing, code: 'LEGACY_AYNI', status: { not: 'ARCHIVED' } }, select: { id: true },
+        });
+        const sources = ayni ? [ayni] : await tx.store.findMany({
+          where: { ...existing, status: 'ACTIVE' }, select: { id: true }, take: 2,
+        });
+        if (sources.length === 1) {
+          await tx.$executeRaw`
+            INSERT INTO "StoreProductSettings" ("storeId", "productId", "priceMinor", active, "updatedAt")
+            SELECT ${created.id}::uuid, settings."productId", settings."priceMinor", settings.active, CURRENT_TIMESTAMP
+            FROM "StoreProductSettings" settings
+            JOIN "Product" product ON product.id = settings."productId" AND product."deletedAt" IS NULL
+            WHERE settings."storeId" = ${sources[0]!.id}::uuid AND settings."priceMinor" IS NOT NULL
+          `;
+        }
         await tx.auditLog.create({ data: { userId: access.userId, action: 'STORE_CREATED', entityType: 'Store', entityId: created.id, newValue: { name: created.name, code: created.code, address: created.address, phone: created.phone } } });
         return created;
       });

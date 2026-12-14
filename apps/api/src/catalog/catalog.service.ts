@@ -196,6 +196,7 @@ export class CatalogService {
       deletedAt: null,
       status: 'ACTIVE',
       categoryId: query.uncategorized ? null : query.categoryId,
+      sku: query.sku,
     };
     const matches = await productSearchIds(this.db, query.search);
     const searchPage = matches === null ? null : await productSearchPage(this.db, where, matches, query.page, query.limit);

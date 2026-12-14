@@ -34,7 +34,7 @@ export function acceptPart(parts: PaymentPart[], part: PaymentPart, total: bigin
   return { parts: next, change };
 }
 
-export function PaymentScreen({ totals, methods, onLookupGiftCard, customer, shiftOpen, busy, printDefault, onChangeCustomer, onComplete, onClose }: { totals: Totals; methods: PosPaymentMethod[]; onLookupGiftCard: (code: string) => Promise<GiftCardLookup>; customer: PosCustomer | null; shiftOpen: boolean; busy: boolean; printDefault: boolean; onChangeCustomer: () => void; onComplete: (parts: PaymentPart[], change: bigint, print: boolean, comment: string) => void; onClose: () => void }) {
+export function PaymentScreen({ totals, methods, onLookupGiftCard, customer, shiftOpen, busy, pending, submissionError, printDefault, onChangeCustomer, onComplete, onClose }: { totals: Totals; methods: PosPaymentMethod[]; onLookupGiftCard: (code: string) => Promise<GiftCardLookup>; customer: PosCustomer | null; shiftOpen: boolean; busy: boolean; pending: boolean; submissionError: string; printDefault: boolean; onChangeCustomer: () => void; onComplete: (parts: PaymentPart[], change: bigint, print: boolean, comment: string) => void; onClose: () => void }) {
   const [parts, setParts] = useState<PaymentPart[]>([]);
   const [change, setChange] = useState(0n);
   const [methodId, setMethodId] = useState(methods[0]?.id ?? '');
@@ -50,6 +50,7 @@ export function PaymentScreen({ totals, methods, onLookupGiftCard, customer, shi
   const [giftCamera, setGiftCamera] = useState(false);
   const [giftCode, setGiftCode] = useState(''), [giftCard, setGiftCard] = useState<GiftCardLookup | null>(null), [giftChecking, setGiftChecking] = useState(false);
   const method = methods.find(value => value.id === methodId);
+  const editingBlocked = busy || pending;
   const value = /^\d+$/.test(amount) ? BigInt(amount) : 0n;
   const bonusUsed = parts.filter(part => part.kind === 'BONUS').reduce((sum, part) => sum + part.amountMinor, 0n);
   const debtBefore = BigInt(customer?.debtBalanceMinor ?? '0');
@@ -92,7 +93,7 @@ export function PaymentScreen({ totals, methods, onLookupGiftCard, customer, shi
   function accept() {
     if (busy || giftChecking) return;
     // Everything is already paid but the sale was not saved: send it again.
-    if (remaining === 0n && parts.length) { onComplete(parts, change, print, comment.trim()); return; }
+    if (pending || (remaining === 0n && parts.length)) { onComplete(parts, change, print, comment.trim()); return; }
     // A scan ends with Enter: the first one checks the card and fills in what it can pay, the next one accepts it.
     if (method?.kind === 'GIFT_CARD' && (!giftCard || giftCard.code !== giftCode.trim().toUpperCase())) { void checkGiftCard(); return; }
     const reason = problem();
@@ -106,7 +107,7 @@ export function PaymentScreen({ totals, methods, onLookupGiftCard, customer, shi
     setParts(next); setChange(0n); setAmount((totals.total - next.reduce((sum, item) => sum + item.amountMinor, 0n)).toString());
   }
   useOverlayKeys({ escape: () => { if (!terminal && !busy) onClose(); }, enter: terminal ? undefined : accept });
-  const label = busy ? 'СОЗДАНИЕ ПРОДАЖИ…' : remaining === 0n && parts.length ? 'ПОВТОРИТЬ ОТПРАВКУ' : giftChecking ? 'ПРОВЕРЯЕМ КАРТУ…' : method?.kind === 'GIFT_CARD' && !giftCard ? 'ПРОВЕРИТЬ КАРТУ' : method?.kind === 'CARD' ? method.name.toUpperCase() : method?.kind === 'DEBT' ? 'ПРИНЯТЬ' : `ПРИНЯТЬ ${formatMinor(value)}СМН.`;
+  const label = busy ? 'СОЗДАНИЕ ПРОДАЖИ…' : pending || (remaining === 0n && parts.length) ? 'ПОВТОРИТЬ ОТПРАВКУ' : giftChecking ? 'ПРОВЕРЯЕМ КАРТУ…' : method?.kind === 'GIFT_CARD' && !giftCard ? 'ПРОВЕРИТЬ КАРТУ' : method?.kind === 'CARD' ? method.name.toUpperCase() : method?.kind === 'DEBT' ? 'ПРИНЯТЬ' : `ПРИНЯТЬ ${formatMinor(value)}СМН.`;
 
   return <div className="cs-pay" role="dialog" aria-modal="true" aria-label="Оплата">
     <button type="button" className="cs-text-button cs-pay-close" onClick={onClose} disabled={busy}>ЗАКРЫТЬ <Kbd>ESC</Kbd></button>
@@ -117,26 +118,27 @@ export function PaymentScreen({ totals, methods, onLookupGiftCard, customer, shi
           <button type="button" className="cs-pay-row" onClick={() => setShowTotals(current => !current)}><Icon name={showTotals ? 'chevronDown' : 'chevronRight'} size={20} /><span>Итог</span><span>{formatMinor(totals.total)}смн.</span></button>
           {showTotals && <><div className="cs-pay-row is-sub"><i /><span>Подытог</span><span>{formatMinor(totals.subtotal)}смн.</span></div><div className="cs-pay-row is-sub"><i /><span>Скидка</span><span>{formatMinor(totals.discount)}смн.</span></div></>}
           {methods.map(item => { const part = parts.find(entry => entry.methodId === item.id); return <div className="cs-pay-row" key={item.id}>
-            {part ? <button type="button" className="cs-remove" aria-label={`Удалить платёж ${item.name}`} onClick={() => remove(part)} disabled={busy}><Icon name="minus" size={14} /></button> : <i />}
+            {part ? <button type="button" className="cs-remove" aria-label={`Удалить платёж ${item.name}`} onClick={() => remove(part)} disabled={editingBlocked}><Icon name="minus" size={14} /></button> : <i />}
             <span>{item.name}</span><span>{formatMinor(part?.amountMinor ?? 0n)}смн.</span>
           </div>; })}
           <div className="cs-pay-row is-total"><Icon name="chevronUp" size={20} /><span>Принято</span><strong>{formatMinor(accepted)}смн.</strong></div>
         </div>
-        <textarea className="cs-comment" placeholder="Комментарий к продаже" value={comment} maxLength={500} onChange={event => setComment(event.target.value)} disabled={busy} />
+        <textarea className="cs-comment" placeholder="Комментарий к продаже" value={comment} maxLength={500} onChange={event => setComment(event.target.value)} disabled={editingBlocked} />
         <label className="cs-switch"><span className="cs-switch-label">Печатать чек</span><input type="checkbox" checked={print} onChange={event => setPrint(event.target.checked)} /><span className="cs-switch-track" /></label>
       </section>
       <section className="cs-pay-right">
         <h2>Принять оплату</h2>
-        <div className="cs-pay-customer">{customer ? <><span className="cs-avatar is-cyan">{initials(customer)}</span><span><strong>{customer.firstName} {customer.lastName ?? ''}</strong>{debtBefore > 0n && <small className="cs-orange">Долг {formatMinor(debtBefore)}смн.</small>}</span></> : <><span className="cs-avatar is-cyan"><Icon name="person" size={20} /></span><span><strong>Розничный покупатель</strong></span></>}<button type="button" className="cs-small-button" onClick={onChangeCustomer} disabled={busy || accepted > 0n}>ИЗМЕНИТЬ</button></div>
-        <div className="cs-methods" role="radiogroup" aria-label="Способ оплаты">{methods.map(item => <button type="button" role="radio" key={item.id} aria-checked={item.id === methodId} className={item.id === methodId ? 'is-on' : ''} onClick={() => { setMethodId(item.id); setError(''); setAmount(remaining.toString()); setGiftCard(null); setGiftCode(''); }} disabled={busy}><span className="cs-method-tile"><Icon name={methodIcon(item.kind)} size={30} /></span><small>{item.name}</small></button>)}</div>
-        {method?.kind === 'GIFT_CARD' && <button type="button" className="cs-outline-button cs-gift-camera" disabled={busy || giftChecking} onClick={() => setGiftCamera(true)}><Icon name="camera" size={22} /> Сканировать QR камерой</button>}
-        {method?.kind === 'GIFT_CARD' && <label className="cs-outlined"><span>QR-код гифт-карты</span><input autoFocus={desktopAutofocus()} autoComplete="off" spellCheck={false} placeholder="Отсканируйте или введите GC-XXXX-XXXX-XXXX" value={giftCode} onChange={event => { setGiftCode(event.target.value); setGiftCard(null); setError(''); }} disabled={busy || giftChecking} /></label>}
+        <div className="cs-pay-customer">{customer ? <><span className="cs-avatar is-cyan">{initials(customer)}</span><span><strong>{customer.firstName} {customer.lastName ?? ''}</strong>{debtBefore > 0n && <small className="cs-orange">Долг {formatMinor(debtBefore)}смн.</small>}</span></> : <><span className="cs-avatar is-cyan"><Icon name="person" size={20} /></span><span><strong>Розничный покупатель</strong></span></>}<button type="button" className="cs-small-button" onClick={onChangeCustomer} disabled={editingBlocked || accepted > 0n}>ИЗМЕНИТЬ</button></div>
+        <div className="cs-methods" role="radiogroup" aria-label="Способ оплаты">{methods.map(item => <button type="button" role="radio" key={item.id} aria-checked={item.id === methodId} className={item.id === methodId ? 'is-on' : ''} onClick={() => { setMethodId(item.id); setError(''); setAmount(remaining.toString()); setGiftCard(null); setGiftCode(''); }} disabled={editingBlocked}><span className="cs-method-tile"><Icon name={methodIcon(item.kind)} size={30} /></span><small>{item.name}</small></button>)}</div>
+        {method?.kind === 'GIFT_CARD' && <button type="button" className="cs-outline-button cs-gift-camera" disabled={editingBlocked || giftChecking} onClick={() => setGiftCamera(true)}><Icon name="camera" size={22} /> Сканировать QR камерой</button>}
+        {method?.kind === 'GIFT_CARD' && <label className="cs-outlined"><span>QR-код гифт-карты</span><input autoFocus={desktopAutofocus()} autoComplete="off" spellCheck={false} placeholder="Отсканируйте или введите GC-XXXX-XXXX-XXXX" value={giftCode} onChange={event => { setGiftCode(event.target.value); setGiftCard(null); setError(''); }} disabled={editingBlocked || giftChecking} /></label>}
         {method?.kind === 'GIFT_CARD' && giftCard && <p className="cs-caption">Баланс карты {giftCard.code}: {formatMinor(BigInt(giftCard.balanceMinor))} смн.</p>}
-        <label className="cs-outlined"><span>Сумма</span><MoneyInput autoFocus={desktopAutofocus() && method?.kind !== 'GIFT_CARD'} valueMinor={amount} onMinorChange={next => { setAmount(next); setError(''); }} disabled={busy} /></label>
-        {method?.kind === 'CASH' && remaining > 0n && <><p className="cs-subtitle">Варианты оплаты наличными</p><div className="cs-bills">{cashOptions(remaining).map(option => <button type="button" key={option.toString()} className={option.toString() === amount ? 'is-on' : ''} onClick={() => setAmount(option.toString())} disabled={busy}>{whole(option)}</button>)}</div></>}
+        <label className="cs-outlined"><span>Сумма</span><MoneyInput autoFocus={desktopAutofocus() && method?.kind !== 'GIFT_CARD'} valueMinor={amount} onMinorChange={next => { setAmount(next); setError(''); }} disabled={editingBlocked} /></label>
+        {method?.kind === 'CASH' && remaining > 0n && <><p className="cs-subtitle">Варианты оплаты наличными</p><div className="cs-bills">{cashOptions(remaining).map(option => <button type="button" key={option.toString()} className={option.toString() === amount ? 'is-on' : ''} onClick={() => setAmount(option.toString())} disabled={editingBlocked}>{whole(option)}</button>)}</div></>}
         {method?.kind === 'DEBT' && customer && <div className="cs-debt-box"><span>Общий долг составит:</span><strong>{formatMinor(debtAfter)}смн.</strong></div>}
         {method?.kind === 'BONUS' && customer && <p className="cs-caption">Доступно бонусов: {formatMinor(BigInt(customer.bonusBalanceMinor ?? '0') - bonusUsed)}</p>}
-        {error && <p className="cs-error" role="alert">{error}</p>}
+        {(error || submissionError) && <p className="cs-error" role="alert">{error || submissionError}</p>}
+        {pending && !busy && <p className="cs-caption">Повтор отправит сохранённый чек. При успешной оплате сервер вернёт уже созданный чек.</p>}
         <button type="button" className={`cs-pay-accept ${method?.kind === 'DEBT' ? 'is-accent' : ''}`} onClick={accept} disabled={busy}>{label}{method?.kind !== 'CARD' && method?.kind !== 'DEBT' && <Kbd>ENTER</Kbd>}</button>
       </section>
     </div>
